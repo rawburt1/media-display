@@ -160,6 +160,114 @@ def test_repushing_the_same_image_does_not_delete_it(tmp_path):
     assert out._owned_image_path.read_bytes() == b"fake-bytes"
 
 
+def test_new_item_sweeps_superseded_derivatives_from_owned_dir(tmp_path):
+    # Themes' get_derived_path() bakes land next to the owned copy (i.e. in
+    # _owned_image_dir) - a new item must drop the previous item's ones,
+    # or the directory grows forever.
+    out = _output()
+    img1 = tmp_path / "img1.jpg"
+    img1.write_bytes(b"first")
+    out.update(_music(), _artwork(), img1)
+    old_derived = out._owned_image_dir / "img1_blurbg_v1_40_0.6.png"
+    old_derived.write_bytes(b"blur")
+    out._known_images[old_derived.stem] = old_derived
+
+    img2 = tmp_path / "img2.jpg"
+    img2.write_bytes(b"second")
+    new_derived = out._owned_image_dir / "img2_mosaic_v1_6_abc.png"
+    new_derived.write_bytes(b"mosaic")
+    out.update(_music(), _artwork(), img2)
+
+    assert not old_derived.exists()
+    assert old_derived.stem not in out._known_images
+    assert new_derived.exists()
+    assert out._owned_image_path.exists()
+
+
+def test_repushing_the_same_image_keeps_its_derivatives(tmp_path):
+    out = _output()
+    img = tmp_path / "abc123.jpg"
+    img.write_bytes(b"fake-bytes")
+    out.update(_music(), _artwork(), img)
+    derived = out._owned_image_dir / "abc123_blurbg_v1_40_0.6.png"
+    derived.write_bytes(b"blur")
+    out.update(_music(), _artwork(), img)
+
+    assert derived.exists()
+
+
+def test_stop_removes_owned_image_dir(tmp_path):
+    out = _output()
+    img = tmp_path / "abc123.jpg"
+    img.write_bytes(b"fake-bytes")
+    out.update(_music(), _artwork(), img)
+    owned_dir = out._owned_image_dir
+
+    out.stop()
+
+    assert not owned_dir.exists()
+
+
+def test_startup_removes_stale_owned_dirs_but_not_live_ones(tmp_path, monkeypatch):
+    import os
+    import time
+
+    from mediainfo.outputs.themes import _LOCK_FILENAME
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    live = _output()  # holds its lock for as long as it's alive
+    live_derived = live._owned_image_dir / "abc_blurbg_v1_40_0.6.png"
+    live_derived.write_bytes(b"blur")
+
+    # Owner died without stop(): lock file present, lock not held.
+    abandoned = tmp_path / "mediainfo-themes-dead1234"
+    abandoned.mkdir()
+    (abandoned / _LOCK_FILENAME).touch()
+    (abandoned / "x_mosaic_v1_6_abc.png").write_bytes(b"m")
+    # Left by a pre-lock version: no lock file, not brand new.
+    legacy = tmp_path / "mediainfo-themes-legacy12"
+    legacy.mkdir()
+    old = time.time() - 3600
+    os.utime(legacy, (old, old))
+    # No lock file yet but just created - may be mid-startup elsewhere.
+    fresh = tmp_path / "mediainfo-themes-fresh123"
+    fresh.mkdir()
+    unrelated = tmp_path / "something-else"
+    unrelated.mkdir()
+
+    second = _output()
+
+    assert not abandoned.exists()
+    assert not legacy.exists()
+    assert fresh.exists()
+    assert unrelated.exists()
+    assert live_derived.exists()
+    assert second._owned_image_dir.exists()
+
+
+def test_stopped_output_dir_lock_is_released(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    out = _output()
+    out.stop()
+    assert out._owned_dir_lock is None
+    assert list(tmp_path.glob("mediainfo-themes-*")) == []
+
+
+def test_sweep_keeps_the_lock_file(tmp_path):
+    from mediainfo.outputs.themes import _LOCK_FILENAME
+
+    out = _output()
+    img1 = tmp_path / "img1.jpg"
+    img1.write_bytes(b"first")
+    out.update(_music(), _artwork(), img1)
+    img2 = tmp_path / "img2.jpg"
+    img2.write_bytes(b"second")
+    out.update(_music(), _artwork(), img2)
+
+    assert (out._owned_image_dir / _LOCK_FILENAME).exists()
+    out.stop()
+
+
 def test_payload_includes_playback_position_when_reported():
     out = _output()
     np = _music()

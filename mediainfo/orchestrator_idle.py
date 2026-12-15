@@ -348,3 +348,16 @@ class _IdleBatchManager:
                 # to their source, so only sweep our own downloads.
                 _unlink_temp_derivatives(original_path)
             return
+
+        # Every candidate failed (e.g. network down, temp dir full). An
+        # output of a fully idle group would otherwise never hear that it's
+        # idle - image outputs only get on_idle() when there's no idle
+        # source at all - and keep showing its last frame indefinitely.
+        # Outputs with their own idle display (the Pixoo word clock) need
+        # no wallpaper, so tell them; mirrors orchestrator_artwork.py.
+        if index in self.notify_indices:
+            logger.warning(
+                "No fetchable idle wallpaper (%d candidate(s) all failed) - clearing output to idle",
+                len(self.images),
+            )
+            self._call_output(index, output.on_idle)

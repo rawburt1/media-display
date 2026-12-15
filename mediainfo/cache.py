@@ -109,6 +109,24 @@ def _atomic_write_text(text: str, out_path: Path, encoding: str = "utf-8") -> No
         raise
 
 
+def _write_temp_file(data: bytes, suffix: str) -> Path:
+    """Write data to a fresh temp file and return its path - deleting the
+    file again if the write fails (e.g. ENOSPC), since the caller never
+    gets a path to clean up in that case. Without this, a full temp dir
+    turns every failed download into one more leaked empty file.
+    """
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+        path = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+        except BaseException:
+            f.close()
+            path.unlink(missing_ok=True)
+            raise
+    return path
+
+
 class ImageCache:
     """Downloads artwork once per URL and reuses the cached file afterwards."""
 
@@ -299,14 +317,10 @@ class ImageCache:
 
         jpeg = self._as_jpeg(response.content)
         if jpeg is not None:
-            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
-                f.write(jpeg)
-            return Path(f.name)
+            return _write_temp_file(jpeg, ".jpg")
         content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
         extension = _EXTENSIONS.get(content_type, _DEFAULT_EXTENSION)
-        with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as f:
-            f.write(response.content)
-        return Path(f.name)
+        return _write_temp_file(response.content, extension)
 
     def get_transformed_path(self, original_path: Path, transforms: list) -> Path:
         """Return a path to a transformed copy of the image.

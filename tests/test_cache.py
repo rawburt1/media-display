@@ -2,6 +2,7 @@
 
 import os
 import time
+import pytest
 from unittest.mock import MagicMock, patch
 
 from mediainfo.cache import ImageCache, flatten_transparency
@@ -584,6 +585,39 @@ def test_download_temp_writes_to_temp_not_cache(mock_get, tmp_path):
     assert path.parent != cache.cache_dir
     assert path.parent != cache.idle_dir
     assert path.parent != cache.music_dir
+
+
+@patch("mediainfo.cache.requests.get")
+def test_download_temp_removes_temp_file_when_write_fails(mock_get, tmp_path, monkeypatch):
+    # A full temp dir (ENOSPC) must not leave an empty file behind per
+    # failed download - the caller never gets the path to delete it.
+    mock_response = MagicMock()
+    mock_response.headers = {"Content-Type": "image/jpeg"}
+    mock_response.content = b"fake-image-bytes"
+    mock_response.raise_for_status = MagicMock()
+    mock_get.return_value = mock_response
+
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
+    monkeypatch.setattr("mediainfo.cache.tempfile.tempdir", str(temp_dir))
+    real_ntf = __import__("tempfile").NamedTemporaryFile
+
+    def failing_ntf(*args, **kwargs):
+        f = real_ntf(*args, **kwargs)
+
+        def write(_data):
+            raise OSError(28, "No space left on device")
+
+        f.write = write
+        return f
+
+    monkeypatch.setattr("mediainfo.cache.tempfile.NamedTemporaryFile", failing_ntf)
+
+    cache = ImageCache(tmp_path / "cache")
+    with pytest.raises(OSError):
+        cache.download_temp(Artwork(url="http://example.com/wallpaper.jpg"))
+
+    assert list(temp_dir.iterdir()) == []
 
 
 @patch("mediainfo.cache.requests.get")

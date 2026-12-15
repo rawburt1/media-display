@@ -450,6 +450,22 @@ def test_idle_batch_falls_through_pool_when_first_pick_fails_to_fetch():
     assert path == "/cache/Wallpaper 0"
 
 
+def test_idle_batch_calls_on_idle_when_every_pick_fails_to_fetch():
+    # E.g. the temp dir is full: every download raises. The output must
+    # still be told it's idle (the Pixoo word clock needs no wallpaper),
+    # rather than being left on its last frame forever.
+    idle_source = _FakeIdleSource(_idle_wallpapers(), rotation_interval_seconds=300)
+    output = MagicMock()
+    cache = MagicMock()
+    cache.download_temp.side_effect = OSError(28, "No space left on device")
+
+    orchestrator = _orchestrator(outputs=[output], cache=cache, idle_source=idle_source)
+    orchestrator._tick()
+
+    output.update.assert_not_called()
+    output.on_idle.assert_called_once()
+
+
 def test_single_wallpaper_retries_output_that_previously_failed():
     idle_source = _FakeIdleSource(_idle_wallpapers(count=1), rotation_interval_seconds=300)
     output = MagicMock()

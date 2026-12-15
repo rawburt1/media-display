@@ -23,6 +23,7 @@ aggregation plumbing here needs no changes as each one ships.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import tempfile
 import threading
@@ -54,6 +55,21 @@ from mediainfo.imaging.transforms import parse_pipeline
 
 logger = logging.getLogger(__name__)
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-Unix: no stale-dir cleanup
+    fcntl = None  # type: ignore[assignment]
+
+_OWNED_DIR_PREFIX = "mediainfo-themes-"
+# Held (flock) for the lifetime of each ThemesOutput's _owned_image_dir -
+# the kernel drops it when the owning process exits, however it exits, so
+# a directory whose lock can be taken is provably abandoned (see
+# _remove_stale_owned_dirs).
+_LOCK_FILENAME = ".lock"
+# A lock-less directory this young may belong to an instance that's between
+# mkdtemp() and taking its lock - leave it for the next startup.
+_UNLOCKED_GRACE_SECONDS = 60
+
 # NowPlaying.media_type is "music" | "movie" | "episode" for real playback,
 # and "wallpaper" for idle wallpapers (see orchestrator_idle.py's
 # NowPlaying(..., media_type="wallpaper", ...) construction sites - the
@@ -80,6 +96,59 @@ def _prefix_image_urls(value: Any, prefix: str) -> Any:
     if isinstance(value, list):
         return [_prefix_image_urls(v, prefix) for v in value]
     return value
+
+
+def _lock_owned_dir(owned_dir: Path) -> Optional[int]:
+    """Take (and return the fd holding) owned_dir's lifetime lock, or None
+    where flock isn't available."""
+    if fcntl is None:
+        return None
+    try:
+        fd = os.open(owned_dir / _LOCK_FILENAME, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        logger.debug("Themes output: could not create lock in %s", owned_dir, exc_info=True)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _remove_stale_owned_dirs(temp_dir: Path) -> None:
+    """Delete _owned_image_dir's left behind by processes that didn't get to
+    run stop() (killed, crashed, OOM) - otherwise every such restart leaves
+    a whole directory of images behind for good.
+
+    A directory counts as stale when its lock can be taken (its owner is
+    gone), or when it has no lock file at all and isn't brand new (made by
+    a version from before the lock existed). Live instances - in this
+    process or any other - keep their lock held, so they're never touched.
+    """
+    if fcntl is None:
+        return
+    try:
+        candidates = [p for p in temp_dir.glob(f"{_OWNED_DIR_PREFIX}*") if p.is_dir()]
+    except OSError:
+        return
+    for owned_dir in candidates:
+        try:
+            lock_path = owned_dir / _LOCK_FILENAME
+            if lock_path.exists():
+                fd = os.open(lock_path, os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue  # still held - a live instance owns it
+                finally:
+                    os.close(fd)
+            elif time.time() - owned_dir.stat().st_mtime < _UNLOCKED_GRACE_SECONDS:
+                continue
+            shutil.rmtree(owned_dir, ignore_errors=True)
+            logger.info("Themes output: removed stale image directory %s", owned_dir)
+        except OSError:
+            logger.debug("Themes output: could not inspect %s", owned_dir, exc_info=True)
 
 
 class ThemesOutput(Output):
@@ -123,7 +192,9 @@ class ThemesOutput(Output):
         # after update() returns - see update() below, same reasoning/
         # pattern as NestHubOutput.update()'s own copy-before-the-caller-
         # deletes-it.
-        self._owned_image_dir = Path(tempfile.mkdtemp(prefix="mediainfo-themes-"))
+        _remove_stale_owned_dirs(Path(tempfile.gettempdir()))
+        self._owned_image_dir = Path(tempfile.mkdtemp(prefix=_OWNED_DIR_PREFIX))
+        self._owned_dir_lock = _lock_owned_dir(self._owned_image_dir)
         self._owned_image_path: Optional[Path] = None
         self._cache: Optional[ImageCache] = None
         # stem -> Path, covering both the main resolved image and any
@@ -307,14 +378,48 @@ class ThemesOutput(Output):
             self._artwork = artwork
             self._image_path = stable_path
             self._owned_image_path = stable_path
+            if old_owned_path != stable_path:
+                # Drop the superseded item's entries (main image plus any
+                # per-theme derivatives) - _prepare_themes() re-registers
+                # the new item's own on the _get_payload() call below.
+                self._known_images.clear()
             if stable_path is not None:
                 self._known_images[stable_path.stem] = stable_path
         # Same image re-pushed (e.g. a rotation re-push of an unchanged
-        # item) copies over itself - only unlink a *different*, superseded
-        # file, never the one we just wrote.
-        if old_owned_path is not None and old_owned_path != stable_path:
-            old_owned_path.unlink(missing_ok=True)
+        # item) copies over itself - only sweep when it's a *different*
+        # item, never the files we just wrote.
+        if old_owned_path != stable_path:
+            self._sweep_owned_image_dir(keep_stem=stable_path.stem if stable_path else None)
         self._push(self._get_payload())
+
+    def _sweep_owned_image_dir(self, keep_stem: Optional[str]) -> None:
+        """Delete everything in _owned_image_dir not belonging to `keep_stem`.
+
+        Besides the owned copy itself, this directory also collects every
+        theme's ImageCache.get_derived_path() bake (`{stem}_{cache_key}.png`
+        - written next to the image it was derived from, i.e. here), which
+        nothing else ever purges. Superseded items' derivatives are rebuilt
+        on demand if that item comes back, so they're safe to drop.
+        """
+        for path in self._owned_image_dir.iterdir():
+            if path.name == _LOCK_FILENAME:
+                continue
+            if keep_stem is not None and (
+                path.stem == keep_stem or path.name.startswith(f"{keep_stem}_")
+            ):
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("Themes output: could not remove %s", path, exc_info=True)
+
+    def stop(self) -> None:
+        # mkdtemp() gives every process start its own directory - remove it
+        # on shutdown so restarts don't leave the previous one behind.
+        shutil.rmtree(self._owned_image_dir, ignore_errors=True)
+        if self._owned_dir_lock is not None:
+            os.close(self._owned_dir_lock)
+            self._owned_dir_lock = None
 
     def on_new_item(self, now_playing: NowPlaying, cache: ImageCache) -> None:
         # Push title/subtitle immediately; the image URL (and any
