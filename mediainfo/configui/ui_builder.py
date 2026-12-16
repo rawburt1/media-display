@@ -233,6 +233,7 @@ def _build_fields(
             default=f["default"],
             widget=f.get("widget"),
             choices=f.get("choices"),
+            choice_labels=f.get("choice_labels"),
         )
         (essential if f["essential"] else advanced).append(uf)
     return essential, advanced

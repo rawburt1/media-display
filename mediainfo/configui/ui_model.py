@@ -50,6 +50,8 @@ class UiField:
     default: Any = None
     widget: Optional[str] = None
     choices: Optional[List[str]] = None
+    # Friendly display names for some or all of `choices`.
+    choice_labels: Optional[Dict[str, str]] = None
 
 
 @dataclasses.dataclass

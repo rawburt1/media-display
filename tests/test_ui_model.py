@@ -352,6 +352,22 @@ def test_list_field_with_known_choices_carries_them_through(config_path):
     assert field.choices == ["fade", "slide-left", "slide-right", "slide-up", "slide-down", "zoom"]
 
 
+def test_list_field_choice_labels_and_default_carry_through(config_path):
+    pixoo = _by_id(_components(config_path), "outputs.pixoo")
+    field = next(
+        f
+        for f in pixoo.essential_fields + pixoo.advanced_fields
+        if f.name == "playing_clock_alternate_media_types"
+    )
+    assert field.choices == ["music", "movie", "episode"]
+    assert field.default == ["music", "movie", "episode"]
+    assert field.choice_labels == {
+        "music": "Music (albums)",
+        "movie": "Movies",
+        "episode": "TV series",
+    }
+
+
 def test_time_range_widget_marker_carries_through(config_path):
     pixoo = _by_id(_components(config_path), "outputs.pixoo")
     field = next(
