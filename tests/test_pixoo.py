@@ -147,9 +147,14 @@ def test_update_sends_correct_commands(tmp_path):
     with patch.object(output, "_post") as mock_post:
         output.update(_now_playing(), _artwork(), img_path)
 
-    assert mock_post.call_count == 3
+    assert mock_post.call_count == 4
     commands = [c.args[0]["Command"] for c in mock_post.call_args_list]
-    assert commands == ["Channel/SetIndex", "Draw/ResetHttpGifId", "Draw/SendHttpGif"]
+    assert commands == [
+        "Channel/GetIndex",
+        "Channel/SetIndex",
+        "Draw/ResetHttpGifId",
+        "Draw/SendHttpGif",
+    ]
 
 
 def test_update_sends_64x64_pixels(tmp_path):
@@ -178,7 +183,7 @@ def test_update_forces_custom_channel_before_drawing(tmp_path):
     with patch.object(output, "_post") as mock_post:
         output.update(_now_playing(), _artwork(), img_path)
 
-    assert mock_post.call_args_list[0].args[0] == {
+    assert mock_post.call_args_list[1].args[0] == {
         "Command": "Channel/SetIndex",
         "SelectIndex": 3,
     }
@@ -209,9 +214,14 @@ def test_on_idle_sends_correct_commands(tmp_path):
     with patch.object(output, "_post") as mock_post:
         output.on_idle()
 
-    assert mock_post.call_count == 3
+    assert mock_post.call_count == 4
     commands = [c.args[0]["Command"] for c in mock_post.call_args_list]
-    assert commands == ["Channel/SetIndex", "Draw/ResetHttpGifId", "Draw/SendHttpGif"]
+    assert commands == [
+        "Channel/GetIndex",
+        "Channel/SetIndex",
+        "Draw/ResetHttpGifId",
+        "Draw/SendHttpGif",
+    ]
 
 
 def test_on_idle_sends_an_all_black_frame(tmp_path):
@@ -711,3 +721,191 @@ def test_alternation_is_ignored_on_the_16x16_frame(tmp_path):
     output = PixooOutput(_config(playing_clock_alternate_seconds=60, size=16), _cache(tmp_path))
     _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
     assert output._art is None
+
+
+# ---------------------------------------------------------------------------
+# music_layout: split
+# ---------------------------------------------------------------------------
+
+
+def _music(title="Hoppípolla", artist="Sigur Rós"):
+    from mediainfo.models import NowPlaying
+
+    return NowPlaying(source="sonos", media_type="music", title=title, subtitle=artist)
+
+
+def test_music_layout_defaults_to_full(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    full = PixooOutput(_config(), _cache(tmp_path))
+    frames = _sent_frames(full, lambda: full.update(_music(), _artwork(), img_path))
+    assert frames == [full._led_image(img_path, 64).tobytes()]
+
+
+def test_music_layout_split_puts_text_on_top_and_art_bottom_left(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg", color=(200, 100, 50))
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    with patch.object(word_clock, "render_blocks", wraps=word_clock.render_blocks) as render_blocks:
+        frames = _sent_frames(output, lambda: output.update(_music(), _artwork(), img_path))
+    assert render_blocks.call_args.args[0][0][0] == [("SIGUR ROS", True), ("HOPPIPOLLA", False)]
+    img = Image.frombytes("RGB", (64, 64), frames[0])
+    quarter = output._led_image(img_path, 32)
+    assert img.crop((0, 32, 32, 64)).tobytes() == quarter.tobytes()
+    assert img.crop((0, 0, 64, 32)).getbbox() is not None  # text drawn
+    assert img.crop((32, 32, 64, 64)).getbbox() is None  # plain theme: black
+
+
+def test_music_layout_split_writes_the_album_bottom_right(tmp_path):
+    from mediainfo.models import NowPlaying
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    song = NowPlaying(
+        source="sonos", media_type="music", title="Hej", subtitle="Kent", album="Jazz"
+    )
+    img = output._split_music_image(song, img_path)
+    assert img.crop((32, 32, 64, 64)).getbbox() is not None
+
+
+def test_music_layout_split_leaves_movies_full_screen(tmp_path):
+    from mediainfo.models import NowPlaying
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    movie = NowPlaying(source="kodi", media_type="movie", title="Matrix")
+    frames = _sent_frames(output, lambda: output.update(movie, _artwork(), img_path))
+    assert frames == [output._led_image(img_path, 64).tobytes()]
+
+
+def test_music_layout_split_shares_lines_between_artist_and_title(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    with patch.object(word_clock, "render_blocks", wraps=word_clock.render_blocks) as render_blocks:
+        output._split_music_image(_music("Bohemian Rhapsody", "Electric Light Orchestra"), img_path)
+        long_title = render_blocks.call_args.args[0][0][0]
+        output._split_music_image(_music("Hej", "Electric Light Orchestra"), img_path)
+        short_title = render_blocks.call_args.args[0][0][0]
+        output._split_music_image(_music("Untitled", ""), img_path)
+        no_artist = render_blocks.call_args.args[0][0][0]
+    assert long_title == [("ELECTRIC.", True), ("BOHEMIAN", False), ("RHAPSODY", False)]
+    assert short_title == [("ELECTRIC", True), ("LIGHT.", True), ("HEJ", False)]
+    assert no_artist == [("UNTITLED", False)]
+
+
+def test_music_layout_split_is_ignored_on_the_16x16_frame(tmp_path):
+    output = PixooOutput(_config(music_layout="split", size=16), _cache(tmp_path))
+    assert output._music_layout == "full"
+
+
+def test_unknown_music_layout_falls_back_to_full(tmp_path):
+    output = PixooOutput(_config(music_layout="x"), _cache(tmp_path))
+    assert output._music_layout == "full"
+
+
+# ---------------------------------------------------------------------------
+# No flash between frames: channel and PicID handling
+# ---------------------------------------------------------------------------
+
+
+def _device(channel=3):
+    """A fake Pixoo: records commands, answers Channel/GetIndex."""
+    sent = []
+
+    def post(payload):
+        sent.append(payload)
+        if payload["Command"] == "Channel/GetIndex":
+            return {"error_code": 0, "SelectIndex": channel}
+        return {"error_code": 0}
+
+    return sent, post
+
+
+def test_send_skips_channel_switch_when_already_on_custom(tmp_path):
+    output = PixooOutput(_config(), _cache(tmp_path))
+    sent, post = _device(channel=3)
+    with patch.object(output, "_post", side_effect=post):
+        output.on_idle()
+    assert "Channel/SetIndex" not in [p["Command"] for p in sent]
+
+
+def test_send_switches_back_when_device_left_the_channel(tmp_path):
+    output = PixooOutput(_config(), _cache(tmp_path))
+    sent, post = _device(channel=0)
+    with patch.object(output, "_post", side_effect=post):
+        output.on_idle()
+    assert {"Command": "Channel/SetIndex", "SelectIndex": 3} in sent
+
+
+def test_pic_id_resets_only_every_32_frames(tmp_path):
+    from mediainfo.outputs.pixoo import _PIC_ID_LIMIT
+
+    output = PixooOutput(_config(), _cache(tmp_path))
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        for _ in range(_PIC_ID_LIMIT + 1):
+            output.on_idle()
+    commands = [p["Command"] for p in sent]
+    assert commands.count("Draw/ResetHttpGifId") == 2
+    ids = [p["PicID"] for p in sent if p["Command"] == "Draw/SendHttpGif"]
+    assert ids == list(range(1, _PIC_ID_LIMIT + 1)) + [1]
+
+
+def test_pic_id_resets_after_a_failed_send(tmp_path):
+    import requests
+
+    output = PixooOutput(_config(), _cache(tmp_path))
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.on_idle()
+        output.on_idle()
+    with patch.object(output, "_post", side_effect=requests.ConnectionError("down")):
+        with pytest.raises(requests.ConnectionError):
+            output.on_idle()
+    sent.clear()
+    with patch.object(output, "_post", side_effect=post):
+        output.on_idle()
+    assert [p["Command"] for p in sent][1] == "Draw/ResetHttpGifId"
+
+
+def test_post_returns_the_device_reply(tmp_path):
+    output = PixooOutput(_config(), _cache(tmp_path))
+    with patch("mediainfo.outputs.pixoo.requests.post") as mock_post:
+        mock_post.return_value.json.return_value = {"SelectIndex": 3}
+        assert output._post({"Command": "Channel/GetIndex"}) == {"SelectIndex": 3}
+        mock_post.return_value.json.side_effect = ValueError("not json")
+        assert output._post({"Command": "Draw/ResetHttpGifId"}) == {}
+
+
+# ---------------------------------------------------------------------------
+# clock_only
+# ---------------------------------------------------------------------------
+
+
+def test_clock_only_shows_the_clock_while_playing(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path, clock_only=True)
+    with render:
+        assert _sent_frames(
+            output, lambda: output.update(_now_playing(), _artwork(), img_path)
+        ) == [clock_frame]
+        assert output._clock_showing and output._art is None
+        clock.now += 600  # no alternation back to artwork
+        assert _sent_frames(output, output.on_schedule_tick) == []
+        # Already showing this reading - stopping playback changes nothing.
+        assert _sent_frames(output, output.on_idle) == []
+        assert output._clock_showing
+
+
+def test_clock_only_is_off_by_default(tmp_path):
+    output = PixooOutput(_config(), _cache(tmp_path))
+    assert not output._clock_only
+
+
+def test_clock_only_is_ignored_on_the_16x16_frame(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(clock_only=True, size=16), _cache(tmp_path))
+    frames = _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+    assert frames == [output._led_image(img_path, 16).tobytes()]

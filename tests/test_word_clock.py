@@ -103,3 +103,35 @@ def test_neon_glows_on_a_brick_wall():
     )
     assert sum(neon.getpixel((x, y))) > sum(neon.getpixel((32, 1)))
     assert neon.getpixel((61, 1)) != neon.getpixel((1, 61))
+
+
+def test_font_text_keeps_swedish_letters_and_drops_the_rest():
+    assert w.font_text("Sigur Rós – Hoppípolla!") == "SIGUR ROS - HOPPIPOLLA"
+    assert w.font_text("Björk & Åsa") == "BJÖRK + ÅSA"
+    assert w.font_text("  Don't   stop ") == "DONT STOP"
+
+
+def test_fit_text_wraps_breaks_and_truncates():
+    assert w.fit_text("Ett litet ord", 3) == ["ETT LITET", "ORD"]
+    assert w.fit_text("Supercalifragilistic", 3) == ["SUPERCALIF", "RAGILISTIC"]
+    assert w.fit_text("one two three four five", 1) == ["ONE TWO."]
+    assert w.fit_text("", 3) == []
+    assert w.fit_text("x", 0) == []
+
+
+def test_render_lines_draws_in_the_top_area_only():
+    img = w.render_lines([("ABC", True), ("DEF", False)], 64, area_height=32, max_gap=3)
+    assert img.size == (64, 64)
+    assert img.crop((0, 32, 64, 64)).getbbox() is None
+    assert img.crop((0, 0, 64, 32)).getbbox() is not None
+
+
+def test_font_text_drops_dangling_punctuation():
+    assert w.font_text("Takk...") == "TAKK"
+    assert w.font_text("- Intro -") == "INTRO"
+
+
+def test_render_blocks_centers_each_block_in_its_box():
+    img = w.render_blocks([([("AB", True)], (32, 32, 32, 32))], 64, max_gap=3)
+    box = img.getbbox()
+    assert box is not None and box[0] >= 32 and box[1] >= 32

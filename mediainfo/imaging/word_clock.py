@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import datetime
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter
 
@@ -212,28 +213,121 @@ def _brick_wall(size: int) -> Image.Image:
     return img
 
 
-def _render_neon(reading: Reading, size: int) -> Image.Image:
+# Draws onto an image in the given (header, main) colors.
+_DrawFn = Callable[[Image.Image, Color, Color], None]
+
+
+def _render_neon(draw: _DrawFn, size: int) -> Image.Image:
     # The glow: the tubes in full color, blurred and added onto the wall.
     tubes = Image.new("RGB", (size, size))
-    _draw(reading, tubes, _NEON_HEADER, _NEON_TIME)
+    draw(tubes, _NEON_HEADER, _NEON_TIME)
     glow = tubes.filter(ImageFilter.GaussianBlur(1.6))
     glow = ImageEnhance.Brightness(glow).enhance(1.8)
     img = ImageChops.add(_brick_wall(size), glow)
     # The tubes themselves: almost white-hot, tinted by their gas.
     core = Image.new("RGB", (size, size))
-    _draw(reading, core, _mix_white(_NEON_HEADER, 0.45), _mix_white(_NEON_TIME, 0.45))
+    draw(core, _mix_white(_NEON_HEADER, 0.45), _mix_white(_NEON_TIME, 0.45))
     img.paste(core, mask=core.convert("L").point(lambda v: 255 if v else 0))
+    return img
+
+
+def _render_themed(draw: _DrawFn, size: int, theme: str) -> Image.Image:
+    if theme == "neon":
+        return _render_neon(draw, size)
+    img = Image.new("RGB", (size, size), (0, 0, 0))
+    draw(img, _HEADER_COLOR, _TIME_COLOR)
     return img
 
 
 def render(reading: Reading, size: int = 64, theme: str = "plain") -> Image.Image:
     """Draw "KLOCKAN ÄR" and the time's lines centered, with the minutes past
     the 5-minute step as 1-4 dots in the corners."""
-    if theme == "neon":
-        return _render_neon(reading, size)
-    img = Image.new("RGB", (size, size), (0, 0, 0))
-    _draw(reading, img, _HEADER_COLOR, _TIME_COLOR)
-    return img
+    return _render_themed(lambda img, header, time: _draw(reading, img, header, time), size, theme)
+
+
+# One block of text: its (text, dim) lines and the (x, y, width, height)
+# box they are centered in.
+TextBlock = Tuple[Sequence[Tuple[str, bool]], Tuple[int, int, int, int]]
+
+
+def render_blocks(
+    blocks: Sequence[TextBlock], size: int = 64, theme: str = "plain", max_gap: int = 9
+) -> Image.Image:
+    """Draw blocks of (text, dim) lines in the clock's font and look, each
+    centered in its box, lines spread at most max_gap apart. Dim lines get
+    the "KLOCKAN ÄR" header color, the others the time color. Text should
+    already fit its box - see fit_text()."""
+
+    def draw(img: Image.Image, header: Color, main: Color) -> None:
+        for lines, (bx, by, bw, bh) in blocks:
+            gap = 0
+            if len(lines) > 1:
+                gap = max(0, min(max_gap, (bh - len(lines) * _GLYPH_H) // (len(lines) - 1)))
+            block = len(lines) * _GLYPH_H + max(0, len(lines) - 1) * gap
+            y = by + (bh - block) // 2
+            for text, dim in lines:
+                _draw_text(img, text, bx + (bw - text_width(text)) // 2, y, header if dim else main)
+                y += _GLYPH_H + gap
+
+    return _render_themed(draw, size, theme)
+
+
+def render_lines(
+    lines: Sequence[Tuple[str, bool]],
+    size: int = 64,
+    theme: str = "plain",
+    area_height: Optional[int] = None,
+    max_gap: int = 9,
+) -> Image.Image:
+    """render_blocks() with one block across the top area_height rows
+    (default: the whole display)."""
+    height = size if area_height is None else area_height
+    return render_blocks([(lines, (0, 0, size, height))], size, theme, max_gap)
+
+
+# Characters with a glyph besides A-Z/0-9, and stand-ins for common ones without.
+_KEEP = set("ÅÄÖ :+.-")
+_REPLACE = {"&": "+", "/": "-", "_": "-", "–": "-", "—": "-"}
+
+
+def font_text(text: str) -> str:
+    """Upper-cased text reduced to what the font can draw: accents dropped
+    (except Å/Ä/Ö), a few stand-ins, anything else removed, and no
+    punctuation left dangling at either end."""
+    out = []
+    for ch in text.upper():
+        ch = _REPLACE.get(ch, ch)
+        if ch not in _KEEP and not ("A" <= ch <= "Z" or "0" <= ch <= "9"):
+            ch = "".join(
+                c for c in unicodedata.normalize("NFKD", ch) if "A" <= c <= "Z" or "0" <= c <= "9"
+            )
+        elif ch.isspace():
+            ch = " "
+        out.append(ch)
+    # Trailing "..." or a leading "-" would just waste a line on its own.
+    return " ".join("".join(out).split()).strip(" .:-+")
+
+
+def fit_text(text: str, max_lines: int, size: int = 64) -> List[str]:
+    """Word-wrap font_text(text) to lines that fit across the display, at most
+    max_lines of them; a word too long for a line is broken, and text that
+    doesn't fit ends in "."."""
+    per_line = (size + 1) // _ADVANCE
+    words: List[str] = []
+    for word in font_text(text).split():
+        words += [word[i : i + per_line] for i in range(0, len(word), per_line)]
+    lines: List[str] = []
+    for word in words:
+        if lines and len(lines[-1]) + 1 + len(word) <= per_line:
+            lines[-1] += f" {word}"
+        else:
+            lines.append(word)
+    if max_lines <= 0:
+        return []
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1][: per_line - 1].rstrip() + "."
+    return lines
 
 
 def render_now(

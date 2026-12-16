@@ -7,6 +7,7 @@ Supports any Pixoo display size — configure `size: 64` for the Pixoo64
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -39,9 +40,21 @@ _LED_PIPELINE_VERSION = 1
 # screen only actually renders it while on this one - otherwise the push is
 # silently accepted and never displayed. A device can end up on a different
 # channel at any time outside this app's control (its physical remote, the
-# Divoom mobile app, or its own power-on default), so every draw forces the
-# channel back rather than assuming it's already there.
+# Divoom mobile app, or its own power-on default), so every draw checks the
+# channel (Channel/GetIndex) and switches back if needed. Only if needed:
+# re-selecting the channel it is already on makes it flash the channel's
+# own stored picture before the new frame arrives.
 _CUSTOM_CHANNEL_INDEX = 3
+
+# Draw/SendHttpGif needs an increasing PicID, and the Pixoo stops taking
+# pushes when it runs too high, so the id is reset (Draw/ResetHttpGifId)
+# once every this many frames - not before every frame, since a reset also
+# makes the screen flash its stored picture in between.
+_PIC_ID_LIMIT = 32
+
+# outputs.pixoo.music_layout: "full" = the album art fills the screen;
+# "split" = artist and title on top, the album art in the bottom left quarter.
+MUSIC_LAYOUTS = ("full", "split")
 
 
 class PixooOutput(Output):
@@ -62,7 +75,14 @@ class PixooOutput(Output):
             set_brightness=self._set_brightness,
             label=f"Pixoo {config.ip}",
         )
-        self._clock_enabled = config.idle_clock and config.size >= 64
+        # clock_only: the word clock all the time, playing or not.
+        self._clock_only = config.clock_only and config.size >= 64
+        if config.clock_only and not self._clock_only:
+            logger.warning(
+                "outputs.pixoo clock_only needs a 64x64 Pixoo (size %d) - ignoring it",
+                config.size,
+            )
+        self._clock_enabled = (config.idle_clock or self._clock_only) and config.size >= 64
         # Seconds each of artwork / word clock while something plays; 0 = off.
         self._alternate_seconds = max(0, config.playing_clock_alternate_seconds)
         if self._alternate_seconds and config.size < 64:
@@ -77,6 +97,21 @@ class PixooOutput(Output):
                 "outputs.pixoo idle_clock needs a 64x64 Pixoo (size %d) - ignoring it",
                 config.size,
             )
+        self._music_layout = config.music_layout
+        if self._music_layout not in MUSIC_LAYOUTS:
+            logger.warning(
+                "outputs.pixoo.music_layout %r is not one of %s - using %r",
+                self._music_layout,
+                ", ".join(MUSIC_LAYOUTS),
+                MUSIC_LAYOUTS[0],
+            )
+            self._music_layout = MUSIC_LAYOUTS[0]
+        if self._music_layout == "split" and config.size < 64:
+            logger.warning(
+                "outputs.pixoo music_layout split needs a 64x64 Pixoo (size %d) - ignoring it",
+                config.size,
+            )
+            self._music_layout = MUSIC_LAYOUTS[0]
         self._clock_phrase = config.idle_clock_phrase
         if self._clock_phrase not in word_clock.PHRASES:
             logger.warning(
@@ -108,6 +143,8 @@ class PixooOutput(Output):
         self._art_item: tuple | None = None
         self._phase_started = 0.0
         self._monotonic = time.monotonic  # replaced in tests
+        # PicID of the last frame sent; None = reset before the next one.
+        self._pic_id: int | None = None
 
     def on_schedule_tick(self) -> None:
         self._scheduler.tick()
@@ -174,16 +211,16 @@ class PixooOutput(Output):
         # health/alerting (see orchestrator.py:_call_output). Swallowing
         # them here used to mean a Pixoo that dropped off the network was
         # silently reported as healthy.
-        if now_playing.source == "idle":
+        if now_playing.source == "idle" or self._clock_only:
             self._art = self._art_item = None
             if self._clock_enabled:
                 # Idle wallpaper - the word clock is shown instead.
                 self._show_clock()
                 return
-        led_path = self.cache.get_derived_path(
-            image_path, self._led_cache_key(), self._build_led_image
-        )
-        art = Image.open(led_path).convert("RGB")
+        if self._music_layout == "split" and now_playing.media_type == "music":
+            art = self._split_music_image(now_playing, image_path)
+        else:
+            art = self._led_image(image_path, self.config.size)
         if not self._alternate_seconds or now_playing.source == "idle":
             self._show_art(art)
             return
@@ -229,33 +266,72 @@ class PixooOutput(Output):
         if preview and self.config.preview_path:
             _save_preview(image, Path(self.config.preview_path))
         pixel_data = base64.b64encode(image.tobytes()).decode("ascii")
-        # Force the custom channel before every draw - see
-        # _CUSTOM_CHANNEL_INDEX for why this can't just be assumed.
-        self._post({"Command": "Channel/SetIndex", "SelectIndex": _CUSTOM_CHANNEL_INDEX})
-        # Reset the gif id before each send so repeated single-frame
-        # updates never run into Pixoo's PicId exhaustion error.
-        self._post({"Command": "Draw/ResetHttpGifId"})
-        self._post(
-            {
-                "Command": "Draw/SendHttpGif",
-                "PicNum": 1,
-                "PicWidth": self.config.size,
-                "PicOffset": 0,
-                "PicID": 1,
-                "PicSpeed": 1000,
-                "PicData": pixel_data,
-            }
-        )
+        try:
+            # Back to the custom channel if the device left it - see
+            # _CUSTOM_CHANNEL_INDEX for why this can't just be assumed.
+            channel = (self._post({"Command": "Channel/GetIndex"}) or {}).get("SelectIndex")
+            if channel != _CUSTOM_CHANNEL_INDEX:
+                self._post({"Command": "Channel/SetIndex", "SelectIndex": _CUSTOM_CHANNEL_INDEX})
+            if self._pic_id is None or self._pic_id >= _PIC_ID_LIMIT:
+                self._post({"Command": "Draw/ResetHttpGifId"})
+                self._pic_id = 0
+            self._pic_id += 1
+            self._post(
+                {
+                    "Command": "Draw/SendHttpGif",
+                    "PicNum": 1,
+                    "PicWidth": self.config.size,
+                    "PicOffset": 0,
+                    "PicID": self._pic_id,
+                    "PicSpeed": 1000,
+                    "PicData": pixel_data,
+                }
+            )
+        except Exception:
+            # The device may have rebooted or dropped a request - start
+            # over with a fresh id next time.
+            self._pic_id = None
+            raise
 
-    def _build_led_image(self, img: Image.Image) -> tuple:
+    def _led_image(self, image_path: Path, size: int) -> Image.Image:
+        """The LED-prepared size x size derivative of image_path (cached)."""
+        led_path = self.cache.get_derived_path(
+            image_path,
+            self._led_cache_key(size),
+            functools.partial(self._build_led_image, size=size),
+        )
+        return Image.open(led_path).convert("RGB")
+
+    def _split_music_image(self, now_playing: NowPlaying, image_path: Path) -> Image.Image:
+        """music_layout "split": artist and title in the word clock's font
+        and theme across the top half, the album art shrunk into the bottom
+        left quarter and the album name (if known) in the bottom right."""
+        size = self.config.size
+        quarter = size // 2
+        artist = now_playing.subtitle or now_playing.artist
+        title_lines = word_clock.fit_text(now_playing.title, 3, size)
+        artist_lines = word_clock.fit_text(artist, 3 - min(len(title_lines), 2), size)
+        title_lines = word_clock.fit_text(now_playing.title, 3 - len(artist_lines), size)
+        lines = [(text, True) for text in artist_lines] + [(text, False) for text in title_lines]
+        blocks: list[word_clock.TextBlock] = [(lines, (0, 0, size, quarter))]
+        if now_playing.album:
+            # The album name, when known, in the free bottom right quarter.
+            album = [(text, True) for text in word_clock.fit_text(now_playing.album, 3, quarter)]
+            blocks.append((album, (quarter, quarter, quarter, quarter)))
+        img = word_clock.render_blocks(blocks, size, theme=self._clock_theme, max_gap=3)
+        img.paste(self._led_image(image_path, quarter), (0, quarter))
+        return img
+
+    def _build_led_image(self, img: Image.Image, size: int | None = None) -> tuple:
         """The get_derived_path build callback: optional text removal, then
         the LED-preparation pipeline. Returns (image, decision-record) so
         the text-removal decision (if the stage ran) is persisted as a
         `{cache_key}.json` sidecar next to the cached derivative.
         """
+        size = size or self.config.size
         img, decision = maybe_remove_text(
             img,
-            target_size=self.config.size,
+            target_size=size,
             enabled=self.config.text_detection_enabled,
             model_path=self.config.text_detection_model_path,
             remove_small_text=self.config.remove_small_text,
@@ -266,7 +342,7 @@ class PixooOutput(Output):
         )
         final = prepare_led_image(
             img,
-            size=self.config.size,
+            size=size,
             crop_strategy=self.config.crop_strategy,
             palette_size=self.config.palette_size,
             dithering=self.config.dithering,
@@ -277,7 +353,7 @@ class PixooOutput(Output):
         )
         return final, decision
 
-    def _led_cache_key(self) -> str:
+    def _led_cache_key(self, size: int | None = None) -> str:
         """Stable hash of every setting that affects _build_led_image's
         output, plus _LED_PIPELINE_VERSION - so changing a setting (or the
         pipeline's own logic) invalidates the cached derivative, and
@@ -285,7 +361,7 @@ class PixooOutput(Output):
         """
         spec = {
             "version": _LED_PIPELINE_VERSION,
-            "size": self.config.size,
+            "size": size or self.config.size,
             "crop_strategy": self.config.crop_strategy,
             "palette_size": self.config.palette_size,
             "dithering": self.config.dithering,
@@ -302,9 +378,15 @@ class PixooOutput(Output):
         }
         return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:16]
 
-    def _post(self, payload: dict) -> None:
+    def _post(self, payload: dict) -> dict:
+        """Send one command; returns the device's JSON reply ({} if none)."""
         response = requests.post(self._url, json=payload, timeout=5)
         response.raise_for_status()
+        try:
+            reply = response.json()
+        except ValueError:
+            return {}
+        return reply if isinstance(reply, dict) else {}
 
 
 def _save_preview(image: Image.Image, path: Path) -> None:

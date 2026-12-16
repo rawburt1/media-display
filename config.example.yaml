@@ -535,6 +535,11 @@ outputs:
     # playing_clock_alternate_seconds: 0  # Pixoo64 only: while something is
     #   playing, alternate artwork and word clock this many seconds each
     #   (60 = a minute of each). 0 = off (artwork only).
+    # clock_only: false         # Pixoo64 only: true = only the word clock,
+    #   also while something plays (no artwork at all)
+    # music_layout: full        # Pixoo64 only: full (album art fills the screen)
+    #   | split (artist + title in the word clock's letters on top, album
+    #   art in the bottom left quarter)
 
   # LED-preparation settings (optional) — how artwork is cropped, enhanced,
   # and reduced to a small palette before being sent to the display. Shown
