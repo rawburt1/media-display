@@ -105,7 +105,49 @@ def _glyphs() -> Dict[str, List[str]]:
     glyphs["Ä"] = [".#.#.", "....."] + base["A"]
     glyphs["Ö"] = [".#.#.", "....."] + base["O"]
     glyphs["Å"] = ["..#..", ".#.#.", "..#..", ".###.", "#...#", "#...#", "#####", "#...#", "#...#"]
+    glyphs.update(_LOWERCASE)
     return glyphs
+
+
+# Lower-case letters in the same 5x7 style (pixelfont.js has only capitals):
+# 2 rows for dots/ring, 7 rows with a 5-row x-height, and 2 more rows for
+# the descenders of g, j, p, q and y, which hang into the gap below.
+def _lower(body: str, top: str = ".....|.....") -> List[str]:
+    return top.split("|") + body.split("|")
+
+
+_X = ".....|....."  # no ascender: the x-height starts on the third body row
+_LOWERCASE: Dict[str, List[str]] = {
+    "a": _lower(f"{_X}|.###.|....#|.####|#...#|.####"),
+    "b": _lower("#....|#....|#.##.|##..#|#...#|#...#|####."),
+    "c": _lower(f"{_X}|.###.|#....|#....|#...#|.###."),
+    "d": _lower("....#|....#|.##.#|#..##|#...#|#...#|.####"),
+    "e": _lower(f"{_X}|.###.|#...#|#####|#....|.###."),
+    "f": _lower("..##.|.#..#|.#...|###..|.#...|.#...|.#..."),
+    "g": _lower(f"{_X}|.####|#...#|#...#|#...#|.####|....#|.###."),
+    "h": _lower("#....|#....|#.##.|##..#|#...#|#...#|#...#"),
+    "i": _lower("..#..|.....|.##..|..#..|..#..|..#..|.###."),
+    "j": _lower("...#.|.....|..##.|...#.|...#.|...#.|...#.|#..#.|.##.."),
+    "k": _lower("#....|#....|#..#.|#.#..|##...|#.#..|#..#."),
+    "l": _lower(".##..|..#..|..#..|..#..|..#..|..#..|.###."),
+    "m": _lower(f"{_X}|##.#.|#.#.#|#.#.#|#...#|#...#"),
+    "n": _lower(f"{_X}|#.##.|##..#|#...#|#...#|#...#"),
+    "o": _lower(f"{_X}|.###.|#...#|#...#|#...#|.###."),
+    "p": _lower(f"{_X}|####.|#...#|#...#|#...#|####.|#....|#...."),
+    "q": _lower(f"{_X}|.####|#...#|#...#|#...#|.####|....#|....#"),
+    "r": _lower(f"{_X}|#.##.|##..#|#....|#....|#...."),
+    "s": _lower(f"{_X}|.###.|#....|.###.|....#|####."),
+    "t": _lower(".#...|.#...|###..|.#...|.#...|.#..#|..##."),
+    "u": _lower(f"{_X}|#...#|#...#|#...#|#..##|.##.#"),
+    "v": _lower(f"{_X}|#...#|#...#|#...#|.#.#.|..#.."),
+    "w": _lower(f"{_X}|#...#|#...#|#.#.#|#.#.#|.#.#."),
+    "x": _lower(f"{_X}|#...#|.#.#.|..#..|.#.#.|#...#"),
+    "y": _lower(f"{_X}|#...#|#...#|#...#|#...#|.####|....#|.###."),
+    "z": _lower(f"{_X}|#####|...#.|..#..|.#...|#####"),
+    "ä": _lower(".#.#.|.....|.###.|....#|.####|#...#|.####"),
+    "ö": _lower(".#.#.|.....|.###.|#...#|#...#|#...#|.###."),
+    "å": _lower(".#.#.|..#..|.###.|....#|.####|#...#|.####", top=".....|..#.."),
+}
 
 
 _GLYPH_W, _GLYPH_H, _ADVANCE = 5, 9, 6
@@ -158,10 +200,29 @@ _NEON_HEADER = (63, 240, 255)
 _NEON_TIME = (255, 79, 216)
 
 
-def _layout(reading: Reading, size: int) -> List[Tuple[str, int, int, bool]]:
+# Letter case, chosen separately for the "KLOCKAN ÄR" header and the time:
+# "upper" (all capitals, "FEM I HALV TRE") or "sentence" (only the first
+# letter capital, "Fem i halv tre").
+CASES = ("upper", "sentence")
+
+
+def _cased(lines: List[str], case: str) -> List[str]:
+    """Lines of one phrase in the given letter case - with "sentence", only
+    the very first letter stays a capital."""
+    if case != "sentence":
+        return lines
+    lowered = [line.lower() for line in lines]
+    if lowered and lowered[0]:
+        lowered[0] = lowered[0][0].upper() + lowered[0][1:]
+    return lowered
+
+
+def _layout(
+    reading: Reading, size: int, header_case: str = "upper", time_case: str = "upper"
+) -> List[Tuple[str, int, int, bool]]:
     """(text, x, y, is_header) for "KLOCKAN ÄR" and the time's lines,
     centered and spread over the height but kept together as one text."""
-    lines = [_HEADER] + display_lines(reading, size)
+    lines = _cased([_HEADER], header_case) + _cased(display_lines(reading, size), time_case)
     gap = min(9, (size - 12 - len(lines) * _GLYPH_H) // max(1, len(lines) - 1))
     block = len(lines) * _GLYPH_H + (len(lines) - 1) * gap
     y = (size - block) // 2
@@ -183,8 +244,15 @@ def _corner_dots(img: Image.Image, extra: int, color: Color) -> None:
                 img.putpixel((cx + dx, cy + dy), color)
 
 
-def _draw(reading: Reading, img: Image.Image, header: Color, time: Color) -> None:
-    for text, x, y, is_header in _layout(reading, img.width):
+def _draw(
+    reading: Reading,
+    img: Image.Image,
+    header: Color,
+    time: Color,
+    header_case: str = "upper",
+    time_case: str = "upper",
+) -> None:
+    for text, x, y, is_header in _layout(reading, img.width, header_case, time_case):
         _draw_text(img, text, x, y, header if is_header else time)
     _corner_dots(img, reading.extra, time)
 
@@ -249,10 +317,21 @@ def _render_themed(draw: _DrawFn, size: int, theme: str) -> Image.Image:
     return img
 
 
-def render(reading: Reading, size: int = 64, theme: str = "plain") -> Image.Image:
+def render(
+    reading: Reading,
+    size: int = 64,
+    theme: str = "plain",
+    header_case: str = "upper",
+    time_case: str = "upper",
+) -> Image.Image:
     """Draw "KLOCKAN ÄR" and the time's lines centered, with the minutes past
-    the 5-minute step as 1-4 dots in the corners."""
-    return _render_themed(lambda img, header, time: _draw(reading, img, header, time), size, theme)
+    the 5-minute step as 1-4 dots in the corners. header_case/time_case:
+    see CASES."""
+    return _render_themed(
+        lambda img, header, time: _draw(reading, img, header, time, header_case, time_case),
+        size,
+        theme,
+    )
 
 
 # One block of text: its (text, dim) lines and the (x, y, width, height)
@@ -391,7 +470,9 @@ def render_now(
     now: Optional[datetime.datetime] = None,
     theme: str = "plain",
     twelve_hour: bool = False,
+    header_case: str = "upper",
+    time_case: str = "upper",
 ) -> Tuple[Reading, Image.Image]:
     now = now or datetime.datetime.now()
     reading = spoken_lines(now.hour, now.minute, phrase, twelve_hour)
-    return reading, render(reading, size, theme)
+    return reading, render(reading, size, theme, header_case, time_case)

@@ -153,3 +153,29 @@ def test_theme_colors_match_the_clock():
     assert w.theme_colors("neon") == ((63, 240, 255), (255, 79, 216))
     assert w.chars_per_line(64) == 10
     assert w.chars_per_line(32) == 5
+
+
+def test_layout_letter_case_is_chosen_separately_for_header_and_time():
+    reading = w.spoken_lines(14, 25, twelve_hour=True)  # FEM I HALV / TRE
+    texts = lambda hc, tc: [t for t, *_ in w._layout(reading, 64, hc, tc)]  # noqa: E731
+    assert texts("upper", "upper") == ["KLOCKAN ÄR", "FEM I HALV", "TRE"]
+    assert texts("sentence", "sentence") == ["Klockan är", "Fem i halv", "tre"]
+    assert texts("sentence", "upper") == ["Klockan är", "FEM I HALV", "TRE"]
+    assert texts("upper", "sentence") == ["KLOCKAN ÄR", "Fem i halv", "tre"]
+
+
+def test_every_lower_case_letter_has_a_glyph():
+    glyphs = w._glyphs()
+    for ch in "abcdefghijklmnopqrstuvwxyzåäö":
+        rows = glyphs[ch]
+        assert len(rows) in (9, 11) and all(len(r) == 5 for r in rows), ch
+        assert any("#" in r for r in rows), ch
+    # Descenders only where the letter has one.
+    assert {ch for ch in "abcdefghijklmnopqrstuvwxyzåäö" if len(glyphs[ch]) == 11} == set("gjpqy")
+
+
+def test_sentence_case_renders_differently_from_capitals():
+    reading = w.spoken_lines(10, 20)
+    upper = w.render(reading, 64)
+    sentence = w.render(reading, 64, header_case="sentence", time_case="sentence")
+    assert upper.tobytes() != sentence.tobytes()

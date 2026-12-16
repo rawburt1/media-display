@@ -528,7 +528,7 @@ def test_idle_clock_redraws_on_tick_only_when_the_reading_changes(tmp_path):
     second = word_clock.spoken_lines(10, 21)
     readings = iter([first, first, second])
 
-    def fake_render_now(phrase, size, theme, twelve_hour):
+    def fake_render_now(phrase, size, theme, twelve_hour, header_case, time_case):
         reading = next(readings)
         return reading, word_clock.render(reading, size)
 
@@ -1117,3 +1117,34 @@ def test_display_clock_modes_fall_back_to_artwork_on_the_16x16_frame(tmp_path):
 def test_display_unknown_mode_falls_back_to_auto(tmp_path):
     output = PixooOutput(_config(movie_display="x"), _cache(tmp_path))
     assert output._display_modes["movie"] == "artwork"
+
+
+# ---------------------------------------------------------------------------
+# Word clock letter case
+# ---------------------------------------------------------------------------
+
+
+def test_clock_case_defaults_to_capitals_and_is_passed_to_the_renderer(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    reading = word_clock.spoken_lines(10, 20)
+    for kwargs, expected in (
+        ({}, ("upper", "upper")),
+        (
+            {"idle_clock_header_case": "sentence", "idle_clock_time_case": "upper"},
+            ("sentence", "upper"),
+        ),
+        ({"idle_clock_time_case": "sentence"}, ("upper", "sentence")),
+    ):
+        output = PixooOutput(_config(idle_clock=True, **kwargs), _cache(tmp_path))
+        with patch.object(
+            word_clock, "render_now", return_value=(reading, word_clock.render(reading))
+        ) as render_now:
+            _sent_frames(output, output.on_idle)
+        call = render_now.call_args.kwargs
+        assert (call["header_case"], call["time_case"]) == expected
+
+
+def test_unknown_clock_case_falls_back_to_capitals(tmp_path):
+    output = PixooOutput(_config(idle_clock_time_case="x"), _cache(tmp_path))
+    assert output._time_case == "upper"

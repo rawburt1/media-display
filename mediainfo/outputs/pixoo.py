@@ -165,6 +165,8 @@ class PixooOutput(Output):
                 word_clock.PHRASES[0],
             )
             self._clock_phrase = word_clock.PHRASES[0]
+        self._header_case = self._checked_case("idle_clock_header_case")
+        self._time_case = self._checked_case("idle_clock_time_case")
         self._clock_theme = config.idle_clock_theme
         if self._clock_theme not in word_clock.THEMES:
             logger.warning(
@@ -198,6 +200,19 @@ class PixooOutput(Output):
         # Whether scrolling text may be on screen, to be cleared before a
         # frame without it. True at start: a restart may have left some.
         self._texts_active = True
+
+    def _checked_case(self, field: str) -> str:
+        case = getattr(self.config, field)
+        if case not in word_clock.CASES:
+            logger.warning(
+                "outputs.pixoo.%s %r is not one of %s - using %r",
+                field,
+                case,
+                ", ".join(word_clock.CASES),
+                word_clock.CASES[0],
+            )
+            return word_clock.CASES[0]
+        return case
 
     def _resolve_display_mode(self, media_type: str, mode: str) -> str:
         field = f"outputs.pixoo.{media_type}_display"
@@ -275,6 +290,8 @@ class PixooOutput(Output):
             self.config.size,
             theme=self._clock_theme,
             twelve_hour=self.config.idle_clock_12h,
+            header_case=self._header_case,
+            time_case=self._time_case,
         )
         if reading == self._clock_drawn:
             return

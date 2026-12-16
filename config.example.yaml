@@ -532,6 +532,8 @@ outputs:
     # idle_clock_theme: plain   # plain (warm white on black) | neon (glowing tubes)
     # idle_clock_12h: false     # true: 12-hour clock, the afternoon reads classic
     #   too ("fem i halv tre" at 14:25 instead of "fjorton tjugofem")
+    # idle_clock_header_case: upper  # upper ("KLOCKAN ÄR") | sentence ("Klockan är")
+    # idle_clock_time_case: upper    # upper ("FEM I HALV TRE") | sentence ("Fem i halv tre")
     # playing_clock_alternate_seconds: 0  # Pixoo64 only: while something is
     #   playing, alternate artwork and word clock this many seconds each
     #   (60 = a minute of each). 0 = off (artwork only).

@@ -138,6 +138,12 @@ class PixooConfig(_OutputFilterMixin):
     # Read the afternoon the classic way too ("fem i halv tre" at 14:25)
     # instead of digitally ("fjorton tjugofem").
     idle_clock_12h: bool = False
+    # Letter case of the Pixoo word clock, separately for "Klockan är" and
+    # the time: "upper" (default, "KLOCKAN ÄR" / "FEM I HALV TRE") or
+    # "sentence" (only the first letter capital: "Klockan är" / "Fem i
+    # halv tre").
+    idle_clock_header_case: str = "upper"
+    idle_clock_time_case: str = "upper"
     # While something is playing, alternate between the artwork and the word
     # clock, this many seconds each (e.g. 60). 0 (default) = off, artwork
     # only. Pixoo64 only; uses the idle_clock_* phrase/theme/12h settings

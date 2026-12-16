@@ -165,7 +165,13 @@ _TIME_RANGE_FIELDS = {"screen_off_hours"}
 
 # Single-choice fields shown as a row of buttons (the chosen one lit)
 # instead of a dropdown.
-_CHOICE_BUTTON_FIELDS = {"music_display", "movie_display", "episode_display"}
+_CHOICE_BUTTON_FIELDS = {
+    "music_display",
+    "movie_display",
+    "episode_display",
+    "idle_clock_header_case",
+    "idle_clock_time_case",
+}
 
 # Friendly names for choice values, per field - shown on buttons instead of
 # the raw value.
@@ -175,8 +181,13 @@ _PIXOO_DISPLAY_LABELS = {
     "alternate": "Artwork + clock",
     "clock": "Clock only",
 }
+_CLOCK_CASE_LABELS = {"upper": "CAPITALS", "sentence": "Initial capital"}
 _CHOICE_LABELS: Dict[str, Dict[str, str]] = {
-    name: _PIXOO_DISPLAY_LABELS for name in _CHOICE_BUTTON_FIELDS
+    "music_display": _PIXOO_DISPLAY_LABELS,
+    "movie_display": _PIXOO_DISPLAY_LABELS,
+    "episode_display": _PIXOO_DISPLAY_LABELS,
+    "idle_clock_header_case": _CLOCK_CASE_LABELS,
+    "idle_clock_time_case": _CLOCK_CASE_LABELS,
 }
 
 # ---------------------------------------------------------------------------
@@ -526,6 +537,8 @@ _ESSENTIAL_FIELD_NAMES = frozenset(
         "idle_clock_theme",
         "idle_clock_phrase",
         "idle_clock_12h",
+        "idle_clock_header_case",
+        "idle_clock_time_case",
         "playing_clock_alternate_seconds",
         "clock_only",
         "music_display",
@@ -591,6 +604,8 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "text_removal_method": ["inpaint", "soft_fill", "crop_preference"],
     "idle_clock_phrase": ["tjugo", "halv"],
     "music_layout": ["full", "split"],
+    "idle_clock_header_case": ["upper", "sentence"],
+    "idle_clock_time_case": ["upper", "sentence"],
     "music_display": ["auto", "artwork", "alternate", "clock"],
     "movie_display": ["auto", "artwork", "alternate", "clock"],
     "episode_display": ["auto", "artwork", "alternate", "clock"],
@@ -689,6 +704,8 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.idle_clock_phrase": '"tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre".',
     "outputs.pixoo.idle_clock_12h": 'Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem").',
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
+    "outputs.pixoo.idle_clock_header_case": 'How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är").',
+    "outputs.pixoo.idle_clock_time_case": 'How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre").',
     "outputs.pixoo.music_display": "What the Pixoo64 shows while music plays: the album art only, album art and word clock taking turns (Alternate seconds each, a minute if that is 0), or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.movie_display": "What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.episode_display": "What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
