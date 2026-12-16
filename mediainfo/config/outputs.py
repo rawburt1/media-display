@@ -138,6 +138,11 @@ class PixooConfig(_OutputFilterMixin):
     # Read the afternoon the classic way too ("fem i halv tre" at 14:25)
     # instead of digitally ("fjorton tjugofem").
     idle_clock_12h: bool = False
+    # While something is playing, alternate between the artwork and the word
+    # clock, this many seconds each (e.g. 60). 0 (default) = off, artwork
+    # only. Pixoo64 only; uses the idle_clock_* phrase/theme/12h settings
+    # but works whether or not idle_clock itself is on.
+    playing_clock_alternate_seconds: int = 0
 
 
 @pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))

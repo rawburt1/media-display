@@ -577,3 +577,137 @@ def test_idle_clock_12h_is_passed_to_the_renderer(tmp_path):
 def test_unknown_idle_clock_theme_falls_back_to_plain(tmp_path):
     output = PixooOutput(_config(idle_clock=True, idle_clock_theme="x"), _cache(tmp_path))
     assert output._clock_theme == "plain"
+
+
+# ---------------------------------------------------------------------------
+# Alternating artwork and word clock while playing
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _alternating(tmp_path, seconds=60, **kwargs):
+    from mediainfo.imaging import word_clock
+
+    output = PixooOutput(
+        _config(playing_clock_alternate_seconds=seconds, **kwargs), _cache(tmp_path)
+    )
+    clock = _Clock()
+    output._monotonic = clock
+    reading = word_clock.spoken_lines(10, 20)
+    clock_frame = word_clock.render(reading).tobytes()
+    render = patch.object(
+        word_clock, "render_now", return_value=(reading, word_clock.render(reading))
+    )
+    return output, clock, clock_frame, render
+
+
+def test_alternation_is_off_by_default(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(), _cache(tmp_path))
+    _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+    assert output._art is None
+    assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_alternation_switches_between_artwork_and_clock(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path)
+    with render:
+        art = _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        assert len(art) == 1 and art[0] != clock_frame
+
+        clock.now += 59
+        assert _sent_frames(output, output.on_schedule_tick) == []
+
+        clock.now += 1
+        assert _sent_frames(output, output.on_schedule_tick) == [clock_frame]
+        # Same reading - no redraw mid-clock-half.
+        clock.now += 30
+        assert _sent_frames(output, output.on_schedule_tick) == []
+
+        clock.now += 30
+        assert _sent_frames(output, output.on_schedule_tick) == art
+
+        clock.now += 60
+        assert _sent_frames(output, output.on_schedule_tick) == [clock_frame]
+
+
+def test_alternation_works_without_idle_clock(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path, idle_clock=False)
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 60
+        assert _sent_frames(output, output.on_schedule_tick) == [clock_frame]
+
+
+def test_alternation_new_item_shows_its_artwork_at_once(tmp_path):
+    from mediainfo.models import NowPlaying
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path)
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 60
+        _sent_frames(output, output.on_schedule_tick)  # now on the clock
+        other = NowPlaying(source="kodi", media_type="movie", title="Other")
+        assert len(_sent_frames(output, lambda: output.update(other, _artwork(), img_path))) == 1
+        assert not output._clock_showing
+        clock.now += 59
+        assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_alternation_same_item_update_waits_for_the_clock_half(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path)
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 60
+        _sent_frames(output, output.on_schedule_tick)
+        # Image rotation for the same item mid-clock - stored, not shown.
+        assert (
+            _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path)) == []
+        )
+        assert output._clock_showing
+
+
+def test_alternation_stops_when_playback_stops(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path)
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 60
+        _sent_frames(output, output.on_schedule_tick)
+        assert _sent_frames(output, output.on_idle) == [bytes(64 * 64 * 3)]
+        clock.now += 600
+        assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_alternation_failed_flip_is_retried_next_tick(tmp_path):
+    import requests
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path)
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 60
+        _sent_frames(output, output.on_schedule_tick)  # clock half
+        clock.now += 60
+        with patch.object(output, "_post", side_effect=requests.ConnectionError("down")):
+            output.on_schedule_tick()  # must not raise
+        assert len(_sent_frames(output, output.on_schedule_tick)) == 1
+        assert not output._clock_showing
+
+
+def test_alternation_is_ignored_on_the_16x16_frame(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(playing_clock_alternate_seconds=60, size=16), _cache(tmp_path))
+    _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+    assert output._art is None

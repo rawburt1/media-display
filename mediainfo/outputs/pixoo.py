@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import logging
+import time
 from pathlib import Path
 
 import requests
@@ -62,6 +63,15 @@ class PixooOutput(Output):
             label=f"Pixoo {config.ip}",
         )
         self._clock_enabled = config.idle_clock and config.size >= 64
+        # Seconds each of artwork / word clock while something plays; 0 = off.
+        self._alternate_seconds = max(0, config.playing_clock_alternate_seconds)
+        if self._alternate_seconds and config.size < 64:
+            logger.warning(
+                "outputs.pixoo playing_clock_alternate_seconds needs a 64x64 Pixoo"
+                " (size %d) - ignoring it",
+                config.size,
+            )
+            self._alternate_seconds = 0
         if config.idle_clock and not self._clock_enabled:
             logger.warning(
                 "outputs.pixoo idle_clock needs a 64x64 Pixoo (size %d) - ignoring it",
@@ -90,21 +100,53 @@ class PixooOutput(Output):
         self._clock_showing = False
         self._clock_drawn: word_clock.Reading | None = None
         self._clock_failing = False
+        # Alternation while playing (playing_clock_alternate_seconds): the
+        # current item's LED artwork, which item it belongs to, and when the
+        # current half (artwork or clock) started. _art is None when nothing
+        # is playing or alternation is off.
+        self._art: Image.Image | None = None
+        self._art_item: tuple | None = None
+        self._phase_started = 0.0
+        self._monotonic = time.monotonic  # replaced in tests
 
     def on_schedule_tick(self) -> None:
         self._scheduler.tick()
-        if not self._clock_showing:
+        if not self._clock_showing and self._art is None:
             return
         # Must not raise (see Output.on_schedule_tick) - a Pixoo that is
         # off the network just gets retried on the next tick.
         try:
-            self._show_clock()
+            if self._art is not None:
+                self._alternate()
+            else:
+                self._show_clock()
         except Exception as exc:
             if not self._clock_failing:
                 logger.warning("Could not update the Pixoo %s word clock: %s", self.config.ip, exc)
             self._clock_failing = True
         else:
             self._clock_failing = False
+
+    def _alternate(self) -> None:
+        """Flip between artwork and clock once the current half is over;
+        within the clock half, keep the clock current."""
+        assert self._art is not None
+        if self._monotonic() - self._phase_started < self._alternate_seconds:
+            if self._clock_showing:
+                self._show_clock()
+            return
+        if self._clock_showing:
+            self._show_art(self._art)
+        else:
+            self._clock_drawn = None
+            self._show_clock()
+        # Only after a successful draw - a failed flip is retried next tick.
+        self._phase_started = self._monotonic()
+
+    def _show_art(self, image: Image.Image) -> None:
+        self._send_image(image)
+        self._clock_showing = False
+        self._clock_drawn = None
 
     def _show_clock(self) -> None:
         """Draw the word clock if its reading changed since the last draw."""
@@ -132,18 +174,42 @@ class PixooOutput(Output):
         # health/alerting (see orchestrator.py:_call_output). Swallowing
         # them here used to mean a Pixoo that dropped off the network was
         # silently reported as healthy.
-        if self._clock_enabled and now_playing.source == "idle":
-            # Idle wallpaper - the word clock is shown instead.
-            self._show_clock()
-            return
-        self._clock_showing = False
-        self._clock_drawn = None
+        if now_playing.source == "idle":
+            self._art = self._art_item = None
+            if self._clock_enabled:
+                # Idle wallpaper - the word clock is shown instead.
+                self._show_clock()
+                return
         led_path = self.cache.get_derived_path(
             image_path, self._led_cache_key(), self._build_led_image
         )
-        self._send_image(Image.open(led_path).convert("RGB"))
+        art = Image.open(led_path).convert("RGB")
+        if not self._alternate_seconds or now_playing.source == "idle":
+            self._show_art(art)
+            return
+        item = (
+            now_playing.source,
+            now_playing.media_type,
+            now_playing.title,
+            now_playing.subtitle,
+            now_playing.album,
+            now_playing.season,
+        )
+        new_item = item != self._art_item
+        self._art, self._art_item = art, item
+        if new_item:
+            # Something new started: show its artwork right away and give
+            # it a full artwork half before the clock takes over.
+            self._show_art(art)
+            self._phase_started = self._monotonic()
+        elif not self._clock_showing:
+            # Same item, new image (rotation/refresh) - swap it in without
+            # restarting the artwork half. During the clock half it's just
+            # stored and shown when the artwork half comes round.
+            self._show_art(art)
 
     def on_idle(self) -> None:
+        self._art = self._art_item = None
         if self._clock_enabled:
             self._show_clock()
             return
@@ -154,6 +220,9 @@ class PixooOutput(Output):
         # show_image_for_output).
         size = self.config.size
         self._send_image(Image.new("RGB", (size, size)), preview=False)
+        # Stop the tick from drawing an alternation clock over the black.
+        self._clock_showing = False
+        self._clock_drawn = None
 
     def _send_image(self, image: Image.Image, preview: bool = True) -> None:
         """Push one size x size RGB frame to the display."""
