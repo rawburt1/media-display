@@ -155,6 +155,7 @@ _SIMPLE_LIST_FIELDS = {
     "ignore_apps",
     "transition_exclude",
     "brightness_schedule",
+    "playing_clock_alternate_media_types",
 }
 
 # Fields given a small structured "start-end" time-range widget client-side
@@ -162,6 +163,16 @@ _SIMPLE_LIST_FIELDS = {
 # to get wrong by hand. active_hours is excluded here - it's a filter field
 # with its own dedicated UI section (see _FILTER_FIELD_NAMES).
 _TIME_RANGE_FIELDS = {"screen_off_hours"}
+
+# Friendly names for choice values, per field - shown on a list field's
+# toggle buttons instead of the raw value.
+_CHOICE_LABELS: Dict[str, Dict[str, str]] = {
+    "playing_clock_alternate_media_types": {
+        "music": "Music (albums)",
+        "movie": "Movies",
+        "episode": "TV series",
+    },
+}
 
 # ---------------------------------------------------------------------------
 # Presentation metadata: friendly labels/descriptions/help text, essential-
@@ -512,6 +523,7 @@ _ESSENTIAL_FIELD_NAMES = frozenset(
         "idle_clock_12h",
         "playing_clock_alternate_seconds",
         "clock_only",
+        "playing_clock_alternate_media_types",
     }
 )
 
@@ -572,6 +584,7 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "text_removal_method": ["inpaint", "soft_fill", "crop_preference"],
     "idle_clock_phrase": ["tjugo", "halv"],
     "music_layout": ["full", "split"],
+    "playing_clock_alternate_media_types": ["music", "movie", "episode"],
     "idle_clock_theme": ["plain", "neon"],
     "idle_clock_style": [
         "words",
@@ -667,8 +680,9 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.idle_clock_phrase": '"tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre".',
     "outputs.pixoo.idle_clock_12h": 'Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem").',
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
+    "outputs.pixoo.playing_clock_alternate_media_types": "Which kinds of media alternate with the word clock (see playing_clock_alternate_seconds). Unticked kinds show only their artwork.",
     "outputs.pixoo.clock_only": "Show only the word clock, also while something is playing - no album art, posters or wallpapers. Pixoo64 only.",
-    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter. Pixoo64 only.',
+    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Pixoo64 only.',
     "outputs.pixoo.idle_clock_theme": '"plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon.',
     "outputs.ulanzi.screen_off_hours": "Turn the display off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
     "outputs.mqtt.ha_discovery": "Automatically add a mediainfo device with now-playing sensors to Home Assistant.",
@@ -808,10 +822,13 @@ def _scalar_fields(
         if f.name in _FILTER_FIELD_NAMES or f.name == _LABEL_FIELD_NAME:
             continue
         if f.type == "list" and f.name in _SIMPLE_LIST_FIELDS:
+            list_default = (
+                list(f.default_factory()) if f.default_factory is not dataclasses.MISSING else []
+            )
             list_entry: Dict[str, Any] = {
                 "name": f.name,
                 "type": "list",
-                "default": [],
+                "default": list_default,
                 "secret": False,
                 "label": _humanize(f.name),
                 "help": _field_help(category, type_name, f.name),
@@ -822,6 +839,8 @@ def _scalar_fields(
             list_choices = _ENUM_CHOICES.get(f.name)
             if list_choices:
                 list_entry["choices"] = list_choices
+            if f.name in _CHOICE_LABELS:
+                list_entry["choice_labels"] = _CHOICE_LABELS[f.name]
             fields.append(list_entry)
             continue
         if f.type not in ("bool", "int", "float", "str"):

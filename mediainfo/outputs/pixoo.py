@@ -7,12 +7,14 @@ Supports any Pixoo display size — configure `size: 64` for the Pixoo64
 from __future__ import annotations
 
 import base64
+import datetime
 import functools
 import hashlib
 import json
 import logging
 import time
 from pathlib import Path
+from typing import Callable, Hashable
 
 import requests
 from PIL import Image
@@ -53,8 +55,15 @@ _CUSTOM_CHANNEL_INDEX = 3
 _PIC_ID_LIMIT = 32
 
 # outputs.pixoo.music_layout: "full" = the album art fills the screen;
-# "split" = artist and title on top, the album art in the bottom left quarter.
+# "split" = artist and title on top, the album art in the bottom left quarter,
+# a round clock in the bottom right.
 MUSIC_LAYOUTS = ("full", "split")
+
+# outputs.pixoo.playing_clock_alternate_media_types choices.
+ALTERNATE_MEDIA_TYPES = ("music", "movie", "episode")
+
+# _art_drawn when the playing item's frame isn't on screen.
+_NOT_DRAWN = object()
 
 
 class PixooOutput(Output):
@@ -97,6 +106,14 @@ class PixooOutput(Output):
                 "outputs.pixoo idle_clock needs a 64x64 Pixoo (size %d) - ignoring it",
                 config.size,
             )
+        self._alternate_types = set(config.playing_clock_alternate_media_types or [])
+        unknown_types = self._alternate_types - set(ALTERNATE_MEDIA_TYPES)
+        if unknown_types:
+            logger.warning(
+                "outputs.pixoo.playing_clock_alternate_media_types: ignoring %s (known: %s)",
+                ", ".join(sorted(unknown_types)),
+                ", ".join(ALTERNATE_MEDIA_TYPES),
+            )
         self._music_layout = config.music_layout
         if self._music_layout not in MUSIC_LAYOUTS:
             logger.warning(
@@ -135,14 +152,20 @@ class PixooOutput(Output):
         self._clock_showing = False
         self._clock_drawn: word_clock.Reading | None = None
         self._clock_failing = False
-        # Alternation while playing (playing_clock_alternate_seconds): the
-        # current item's LED artwork, which item it belongs to, and when the
-        # current half (artwork or clock) started. _art is None when nothing
-        # is playing or alternation is off.
-        self._art: Image.Image | None = None
+        # The playing item's frame: a callable giving (stamp, image), where
+        # the stamp changes when the frame should be redrawn (the minute,
+        # for split music with its round clock; None for plain artwork).
+        # None when nothing is playing. Plus which item it belongs to, the
+        # stamp now on screen (_NOT_DRAWN if the art isn't showing), and
+        # when the current half started (playing_clock_alternate_seconds).
+        self._art: Callable[[], tuple[Hashable, Image.Image]] | None = None
         self._art_item: tuple | None = None
+        # Whether the playing item alternates with the clock at all.
+        self._art_alternates = False
+        self._art_drawn: Hashable = _NOT_DRAWN
         self._phase_started = 0.0
         self._monotonic = time.monotonic  # replaced in tests
+        self._now = datetime.datetime.now  # replaced in tests
         # PicID of the last frame sent; None = reset before the next one.
         self._pic_id: int | None = None
 
@@ -154,7 +177,7 @@ class PixooOutput(Output):
         # off the network just gets retried on the next tick.
         try:
             if self._art is not None:
-                self._alternate()
+                self._tick_playing()
             else:
                 self._show_clock()
         except Exception as exc:
@@ -164,30 +187,40 @@ class PixooOutput(Output):
         else:
             self._clock_failing = False
 
-    def _alternate(self) -> None:
-        """Flip between artwork and clock once the current half is over;
-        within the clock half, keep the clock current."""
-        assert self._art is not None
-        if self._monotonic() - self._phase_started < self._alternate_seconds:
+    def _tick_playing(self) -> None:
+        """While something plays: flip between artwork and word clock once
+        the current half is over (if alternating), otherwise keep whichever
+        is showing current."""
+        due = self._monotonic() - self._phase_started >= self._alternate_seconds
+        if self._art_alternates and due:
             if self._clock_showing:
+                self._show_art(force=True)
+            else:
+                self._clock_drawn = None
                 self._show_clock()
-            return
-        if self._clock_showing:
-            self._show_art(self._art)
-        else:
-            self._clock_drawn = None
+            # Only after a successful draw - a failed flip is retried next tick.
+            self._phase_started = self._monotonic()
+        elif self._clock_showing:
             self._show_clock()
-        # Only after a successful draw - a failed flip is retried next tick.
-        self._phase_started = self._monotonic()
+        else:
+            self._show_art()
 
-    def _show_art(self, image: Image.Image) -> None:
+    def _show_art(self, force: bool = False) -> None:
+        """Draw the playing item's frame - unless it's already on screen
+        with the same stamp (force: draw anyway, e.g. a new image)."""
+        assert self._art is not None
+        stamp, image = self._art()
+        if not force and not self._clock_showing and stamp == self._art_drawn:
+            return
         self._send_image(image)
         self._clock_showing = False
         self._clock_drawn = None
+        self._art_drawn = stamp
 
     def _show_clock(self) -> None:
         """Draw the word clock if its reading changed since the last draw."""
         self._clock_showing = True
+        self._art_drawn = _NOT_DRAWN
         reading, image = word_clock.render_now(
             self._clock_phrase,
             self.config.size,
@@ -217,13 +250,25 @@ class PixooOutput(Output):
                 # Idle wallpaper - the word clock is shown instead.
                 self._show_clock()
                 return
-        if self._music_layout == "split" and now_playing.media_type == "music":
-            art = self._split_music_image(now_playing, image_path)
-        else:
-            art = self._led_image(image_path, self.config.size)
-        if not self._alternate_seconds or now_playing.source == "idle":
-            self._show_art(art)
+            # Idle wallpaper without the clock: just show it.
+            self._send_image(self._led_image(image_path, self.config.size))
+            self._clock_showing = False
+            self._clock_drawn = None
             return
+        art: Callable[[], tuple[Hashable, Image.Image]]
+        if self._music_layout == "split" and now_playing.media_type == "music":
+
+            def art() -> tuple[Hashable, Image.Image]:
+                now = self._now()
+                at = datetime.time(now.hour, now.minute)
+                return at, self._split_music_image(now_playing, image_path, at)
+
+        else:
+            image = self._led_image(image_path, self.config.size)
+
+            def art() -> tuple[Hashable, Image.Image]:
+                return None, image
+
         item = (
             now_playing.source,
             now_playing.media_type,
@@ -234,16 +279,19 @@ class PixooOutput(Output):
         )
         new_item = item != self._art_item
         self._art, self._art_item = art, item
-        if new_item:
+        self._art_alternates = bool(self._alternate_seconds) and (
+            now_playing.media_type in self._alternate_types
+        )
+        if new_item or not self._art_alternates:
             # Something new started: show its artwork right away and give
             # it a full artwork half before the clock takes over.
-            self._show_art(art)
+            self._show_art(force=True)
             self._phase_started = self._monotonic()
         elif not self._clock_showing:
             # Same item, new image (rotation/refresh) - swap it in without
             # restarting the artwork half. During the clock half it's just
             # stored and shown when the artwork half comes round.
-            self._show_art(art)
+            self._show_art(force=True)
 
     def on_idle(self) -> None:
         self._art = self._art_item = None
@@ -302,10 +350,12 @@ class PixooOutput(Output):
         )
         return Image.open(led_path).convert("RGB")
 
-    def _split_music_image(self, now_playing: NowPlaying, image_path: Path) -> Image.Image:
+    def _split_music_image(
+        self, now_playing: NowPlaying, image_path: Path, at: datetime.time
+    ) -> Image.Image:
         """music_layout "split": artist and title in the word clock's font
         and theme across the top half, the album art shrunk into the bottom
-        left quarter and the album name (if known) in the bottom right."""
+        left quarter and a round clock showing `at` in the bottom right."""
         size = self.config.size
         quarter = size // 2
         artist = now_playing.subtitle or now_playing.artist
@@ -313,12 +363,13 @@ class PixooOutput(Output):
         artist_lines = word_clock.fit_text(artist, 3 - min(len(title_lines), 2), size)
         title_lines = word_clock.fit_text(now_playing.title, 3 - len(artist_lines), size)
         lines = [(text, True) for text in artist_lines] + [(text, False) for text in title_lines]
-        blocks: list[word_clock.TextBlock] = [(lines, (0, 0, size, quarter))]
-        if now_playing.album:
-            # The album name, when known, in the free bottom right quarter.
-            album = [(text, True) for text in word_clock.fit_text(now_playing.album, 3, quarter)]
-            blocks.append((album, (quarter, quarter, quarter, quarter)))
-        img = word_clock.render_blocks(blocks, size, theme=self._clock_theme, max_gap=3)
+        img = word_clock.render_blocks(
+            [(lines, (0, 0, size, quarter))],
+            size,
+            theme=self._clock_theme,
+            max_gap=3,
+            analog=((quarter, quarter, quarter, quarter), at),
+        )
         img.paste(self._led_image(image_path, quarter), (0, quarter))
         return img
 

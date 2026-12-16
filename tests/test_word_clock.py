@@ -135,3 +135,14 @@ def test_render_blocks_centers_each_block_in_its_box():
     img = w.render_blocks([([("AB", True)], (32, 32, 32, 32))], 64, max_gap=3)
     box = img.getbbox()
     assert box is not None and box[0] >= 32 and box[1] >= 32
+
+
+def test_render_blocks_draws_a_round_clock_in_its_box():
+    import datetime
+
+    box = (32, 32, 32, 32)
+    img = w.render_blocks([], 64, analog=(box, datetime.time(3, 0)))
+    bbox = img.getbbox()
+    assert bbox is not None and bbox[0] >= 32 and bbox[1] >= 32
+    other = w.render_blocks([], 64, analog=(box, datetime.time(9, 0)))
+    assert img.tobytes() != other.tobytes()

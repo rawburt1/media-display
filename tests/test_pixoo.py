@@ -5,6 +5,7 @@ the pipeline itself, tested in test_led_image.py)."""
 from __future__ import annotations
 
 import base64
+import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -622,8 +623,9 @@ def test_alternation_is_off_by_default(tmp_path):
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(), _cache(tmp_path))
     _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
-    assert output._art is None
+    output._monotonic = lambda: 10_000.0  # however long it plays
     assert _sent_frames(output, output.on_schedule_tick) == []
+    assert not output._clock_showing
 
 
 def test_alternation_switches_between_artwork_and_clock(tmp_path):
@@ -717,15 +719,16 @@ def test_alternation_failed_flip_is_retried_next_tick(tmp_path):
 
 
 def test_alternation_is_ignored_on_the_16x16_frame(tmp_path):
-    img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(playing_clock_alternate_seconds=60, size=16), _cache(tmp_path))
-    _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
-    assert output._art is None
+    assert output._alternate_seconds == 0
 
 
 # ---------------------------------------------------------------------------
 # music_layout: split
 # ---------------------------------------------------------------------------
+
+
+_NOON = datetime.time(12, 0)
 
 
 def _music(title="Hoppípolla", artist="Sigur Rós"):
@@ -753,19 +756,55 @@ def test_music_layout_split_puts_text_on_top_and_art_bottom_left(tmp_path):
     quarter = output._led_image(img_path, 32)
     assert img.crop((0, 32, 32, 64)).tobytes() == quarter.tobytes()
     assert img.crop((0, 0, 64, 32)).getbbox() is not None  # text drawn
-    assert img.crop((32, 32, 64, 64)).getbbox() is None  # plain theme: black
+    assert img.crop((32, 32, 64, 64)).getbbox() is not None  # the round clock
 
 
-def test_music_layout_split_writes_the_album_bottom_right(tmp_path):
-    from mediainfo.models import NowPlaying
+def _at(hour, minute):
+    import datetime
+
+    return lambda: datetime.datetime(2026, 12, 16, hour, minute, 30)
+
+
+def test_music_layout_split_draws_a_round_clock_bottom_right(tmp_path):
+    import datetime
 
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
-    song = NowPlaying(
-        source="sonos", media_type="music", title="Hej", subtitle="Kent", album="Jazz"
-    )
-    img = output._split_music_image(song, img_path)
-    assert img.crop((32, 32, 64, 64)).getbbox() is not None
+    ten = output._split_music_image(_music(), img_path, datetime.time(10, 0))
+    quarter_past = output._split_music_image(_music(), img_path, datetime.time(10, 15))
+    assert ten.crop((32, 32, 64, 64)).getbbox() is not None
+    assert ten.crop((32, 32, 64, 64)).tobytes() != quarter_past.crop((32, 32, 64, 64)).tobytes()
+    # Only the clock quarter differs.
+    assert ten.crop((0, 0, 64, 32)).tobytes() == quarter_past.crop((0, 0, 64, 32)).tobytes()
+
+
+def test_music_layout_split_redraws_when_the_minute_changes(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    output._now = _at(10, 0)
+    assert len(_sent_frames(output, lambda: output.update(_music(), _artwork(), img_path))) == 1
+    assert _sent_frames(output, output.on_schedule_tick) == []
+    output._now = _at(10, 1)
+    assert len(_sent_frames(output, output.on_schedule_tick)) == 1
+    assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_music_layout_split_keeps_the_round_clock_current_when_alternating(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path, music_layout="split")
+    output._now = _at(10, 0)
+    with render:
+        first = _sent_frames(output, lambda: output.update(_music(), _artwork(), img_path))
+        output._now = _at(10, 1)
+        clock.now += 30
+        second = _sent_frames(output, output.on_schedule_tick)
+        assert len(second) == 1 and second != first
+        clock.now += 30
+        assert _sent_frames(output, output.on_schedule_tick) == [clock_frame]
+        output._now = _at(10, 3)
+        clock.now += 60
+        third = _sent_frames(output, output.on_schedule_tick)
+        assert len(third) == 1 and third != second
 
 
 def test_music_layout_split_leaves_movies_full_screen(tmp_path):
@@ -784,11 +823,13 @@ def test_music_layout_split_shares_lines_between_artist_and_title(tmp_path):
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
     with patch.object(word_clock, "render_blocks", wraps=word_clock.render_blocks) as render_blocks:
-        output._split_music_image(_music("Bohemian Rhapsody", "Electric Light Orchestra"), img_path)
+        output._split_music_image(
+            _music("Bohemian Rhapsody", "Electric Light Orchestra"), img_path, _NOON
+        )
         long_title = render_blocks.call_args.args[0][0][0]
-        output._split_music_image(_music("Hej", "Electric Light Orchestra"), img_path)
+        output._split_music_image(_music("Hej", "Electric Light Orchestra"), img_path, _NOON)
         short_title = render_blocks.call_args.args[0][0][0]
-        output._split_music_image(_music("Untitled", ""), img_path)
+        output._split_music_image(_music("Untitled", ""), img_path, _NOON)
         no_artist = render_blocks.call_args.args[0][0][0]
     assert long_title == [("ELECTRIC.", True), ("BOHEMIAN", False), ("RHAPSODY", False)]
     assert short_title == [("ELECTRIC", True), ("LIGHT.", True), ("HEJ", False)]
@@ -909,3 +950,42 @@ def test_clock_only_is_ignored_on_the_16x16_frame(tmp_path):
     output = PixooOutput(_config(clock_only=True, size=16), _cache(tmp_path))
     frames = _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
     assert frames == [output._led_image(img_path, 16).tobytes()]
+
+
+def test_alternation_only_for_ticked_media_types(tmp_path):
+    from mediainfo.models import NowPlaying
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(
+        tmp_path, playing_clock_alternate_media_types=["music"]
+    )
+    movie = NowPlaying(source="kodi", media_type="movie", title="Matrix")
+    with render:
+        _sent_frames(output, lambda: output.update(movie, _artwork(), img_path))
+        clock.now += 600
+        assert _sent_frames(output, output.on_schedule_tick) == []
+        assert not output._clock_showing
+        # A song starts: it alternates.
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 60
+        assert _sent_frames(output, output.on_schedule_tick) == [clock_frame]
+        # Back to a movie mid-clock: its artwork at once, and it stays.
+        assert len(_sent_frames(output, lambda: output.update(movie, _artwork(), img_path))) == 1
+        clock.now += 600
+        assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_alternation_defaults_to_every_media_type(tmp_path):
+    output = PixooOutput(_config(), _cache(tmp_path))
+    assert output._alternate_types == {"music", "movie", "episode"}
+
+
+def test_alternation_with_no_ticked_media_types_shows_only_artwork(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(
+        tmp_path, playing_clock_alternate_media_types=[]
+    )
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 600
+        assert _sent_frames(output, output.on_schedule_tick) == []

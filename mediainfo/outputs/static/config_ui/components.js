@@ -367,9 +367,18 @@ function listToTextarea(value) {
 function textareaToList(text) {
   return text.split('\n').map(function(s) { return s.trim(); }).filter(Boolean);
 }
+
+// A list field's current items - its schema default when the config
+// doesn't set it (the default isn't always empty, e.g. a toggle list
+// that starts with every choice active).
+function listFieldItems(field, value) {
+  if (Array.isArray(value)) return value;
+  return Array.isArray(field.default) ? field.default : [];
+}
+
 function onListChoiceToggle(name, choiceValue) {
   var field = findDetailField(name);
-  var items = (getFieldValue(field) || []).slice();
+  var items = listFieldItems(field, getFieldValue(field)).slice();
   var idx = items.indexOf(choiceValue);
   if (idx === -1) items.push(choiceValue); else items.splice(idx, 1);
   onDetailFieldChange(name, items);
@@ -475,13 +484,14 @@ function renderBrightnessScheduleField(field, value) {
 }
 
 function renderListField(field, value) {
-  var items = Array.isArray(value) ? value : [];
+  var items = listFieldItems(field, value);
   var control;
   if (field.choices) {
+    var labels = field.choice_labels || {};
     control = '<div class="row-inline">' + field.choices.map(function(ch) {
       var active = items.indexOf(ch) !== -1;
       return '<button type="button" class="btn small ' + (active ? '' : 'secondary') + '" '
-        + 'onclick="onListChoiceToggle(\'' + esc(field.name) + '\', \'' + esc(ch) + '\')">' + esc(ch) + '</button>';
+        + 'onclick="onListChoiceToggle(\'' + esc(field.name) + '\', \'' + esc(ch) + '\')">' + esc(labels[ch] || ch) + '</button>';
     }).join('') + '</div>';
   } else {
     control = '<textarea placeholder="One per line" '

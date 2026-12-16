@@ -12,13 +12,14 @@ there is only one copy of it.
 from __future__ import annotations
 
 import datetime
+import math
 import re
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
 _FONT_JS = (
     Path(__file__).resolve().parent.parent / "outputs" / "static" / "ordklocka" / "pixelfont.js"
@@ -250,15 +251,55 @@ def render(reading: Reading, size: int = 64, theme: str = "plain") -> Image.Imag
 TextBlock = Tuple[Sequence[Tuple[str, bool]], Tuple[int, int, int, int]]
 
 
+# A round clock: the (x, y, width, height) box it fills, and the time it shows.
+AnalogClock = Tuple[Tuple[int, int, int, int], datetime.time]
+
+
+def _draw_analog(img: Image.Image, clock: AnalogClock, dial: Color, hands: Color) -> None:
+    """A round clock face: a ring and hour dots in the dial color, hour and
+    minute hands in the hands color."""
+    (bx, by, bw, bh), at = clock
+    r = (min(bw, bh) - 4) // 2
+    cx, cy = bx + bw // 2, by + bh // 2
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=dial)
+    for mark in range(12):
+        a = math.radians(mark * 30)
+        tick = 3 if mark % 3 == 0 else 1
+        outer, inner = r - 2, r - 1 - tick
+        draw.line(
+            (
+                cx + round(inner * math.sin(a)),
+                cy - round(inner * math.cos(a)),
+                cx + round(outer * math.sin(a)),
+                cy - round(outer * math.cos(a)),
+            ),
+            fill=dial,
+        )
+    minute_angle = math.radians(at.minute * 6)
+    hour_angle = math.radians((at.hour % 12) * 30 + at.minute * 0.5)
+    for angle, length, width in ((hour_angle, r * 0.5, 2), (minute_angle, r * 0.8, 1)):
+        end = (cx + round(length * math.sin(angle)), cy - round(length * math.cos(angle)))
+        draw.line((cx, cy, *end), fill=hands, width=width)
+    draw.point((cx, cy), fill=hands)
+
+
 def render_blocks(
-    blocks: Sequence[TextBlock], size: int = 64, theme: str = "plain", max_gap: int = 9
+    blocks: Sequence[TextBlock],
+    size: int = 64,
+    theme: str = "plain",
+    max_gap: int = 9,
+    analog: Optional[AnalogClock] = None,
 ) -> Image.Image:
     """Draw blocks of (text, dim) lines in the clock's font and look, each
     centered in its box, lines spread at most max_gap apart. Dim lines get
     the "KLOCKAN ÄR" header color, the others the time color. Text should
-    already fit its box - see fit_text()."""
+    already fit its box - see fit_text(). With analog, a round clock is
+    drawn in its box too, in the same colors."""
 
     def draw(img: Image.Image, header: Color, main: Color) -> None:
+        if analog is not None:
+            _draw_analog(img, analog, header, main)
         for lines, (bx, by, bw, bh) in blocks:
             gap = 0
             if len(lines) > 1:

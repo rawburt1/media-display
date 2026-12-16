@@ -143,6 +143,12 @@ class PixooConfig(_OutputFilterMixin):
     # only. Pixoo64 only; uses the idle_clock_* phrase/theme/12h settings
     # but works whether or not idle_clock itself is on.
     playing_clock_alternate_seconds: int = 0
+    # Which media types alternate with the clock: any of "music" (albums),
+    # "movie" and "episode" (TV series). The rest show only their artwork.
+    # Default: all three.
+    playing_clock_alternate_media_types: list = dataclasses.field(
+        default_factory=lambda: ["music", "movie", "episode"]
+    )
     # Show only the word clock, also while something is playing - no
     # artwork at all (overrides playing_clock_alternate_seconds and
     # music_layout). Uses the idle_clock_* look settings. Pixoo64 only.
@@ -150,7 +156,7 @@ class PixooConfig(_OutputFilterMixin):
     # How music is shown: "full" (default) = album art fills the screen;
     # "split" = artist and song title in the word clock's font and theme
     # (idle_clock_theme) across the top half, the album art shrunk into the
-    # bottom left quarter. Pixoo64 only.
+    # bottom left quarter and a round clock in the bottom right. Pixoo64 only.
     music_layout: str = "full"
 
 
