@@ -171,6 +171,8 @@ _CHOICE_BUTTON_FIELDS = {
     "episode_display",
     "idle_clock_header_case",
     "idle_clock_time_case",
+    "music_text_case",
+    "music_text_font",
 }
 
 # Friendly names for choice values, per field - shown on buttons instead of
@@ -188,6 +190,8 @@ _CHOICE_LABELS: Dict[str, Dict[str, str]] = {
     "episode_display": _PIXOO_DISPLAY_LABELS,
     "idle_clock_header_case": _CLOCK_CASE_LABELS,
     "idle_clock_time_case": _CLOCK_CASE_LABELS,
+    "music_text_case": {"upper": "CAPITALS", "written": "As written"},
+    "music_text_font": {"clock": "Word clock", "pixoo": "Pixoo"},
 }
 
 # ---------------------------------------------------------------------------
@@ -606,6 +610,8 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "music_layout": ["full", "split"],
     "idle_clock_header_case": ["upper", "sentence"],
     "idle_clock_time_case": ["upper", "sentence"],
+    "music_text_case": ["upper", "written"],
+    "music_text_font": ["clock", "pixoo"],
     "music_display": ["auto", "artwork", "alternate", "clock"],
     "movie_display": ["auto", "artwork", "alternate", "clock"],
     "episode_display": ["auto", "artwork", "alternate", "clock"],
@@ -706,6 +712,8 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
     "outputs.pixoo.idle_clock_header_case": 'How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är").',
     "outputs.pixoo.idle_clock_time_case": 'How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre").',
+    "outputs.pixoo.music_text_case": 'How the split music layout writes artist and title: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun").',
+    "outputs.pixoo.music_text_font": "Which letters the split music layout uses for artist and title: the word clock's (with the theme's glow; the Pixoo's own text only scrolls names too long to fit) or always the Pixoo's own text (every character shown, still when it fits, scrolling when not).",
     "outputs.pixoo.music_display": "What the Pixoo64 shows while music plays: the album art only, album art and word clock taking turns (Alternate seconds each, a minute if that is 0), or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.movie_display": "What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.episode_display": "What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",

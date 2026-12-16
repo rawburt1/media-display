@@ -175,6 +175,16 @@ class PixooConfig(_OutputFilterMixin):
     # title too long for three lines scroll across the top instead (the
     # Pixoo's own scrolling text, in the theme's colors). Pixoo64 only.
     music_layout: str = "full"
+    # How the split layout writes artist and title: "upper" (default, all
+    # capitals) or "written" (as the names are written, e.g. "Here Comes
+    # the Sun", "ABBA").
+    music_text_case: str = "upper"
+    # Which font the split layout writes artist and title in: "clock"
+    # (default; the word clock's letters and theme, the Pixoo's own text
+    # only for names too long to fit, which scroll) or "pixoo" (always the
+    # Pixoo's own text - every character, still when it fits, scrolling
+    # when not; flat color, no neon glow, two lines).
+    music_text_font: str = "clock"
 
 
 @pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))

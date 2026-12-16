@@ -59,6 +59,15 @@ _PIC_ID_LIMIT = 32
 # a round clock in the bottom right.
 MUSIC_LAYOUTS = ("full", "split")
 
+# outputs.pixoo.music_text_case: artist and title in "upper" case, or as
+# "written" (the names' own capitals).
+MUSIC_TEXT_CASES = ("upper", "written")
+
+# outputs.pixoo.music_text_font: artist and title in the word "clock"'s
+# font when they fit (the Pixoo's own text only to scroll), or always in
+# the "pixoo"'s own font.
+MUSIC_TEXT_FONTS = ("clock", "pixoo")
+
 # outputs.pixoo.playing_clock_alternate_media_types choices.
 ALTERNATE_MEDIA_TYPES = ("music", "movie", "episode")
 
@@ -83,6 +92,9 @@ Frame = tuple[Hashable, Image.Image, list[ScrollText]]
 _SCROLL_FONT = 2
 _SCROLL_SPEED = 60
 _SCROLL_ROWS = (2, 16)
+# 1 = left, 2 = centered - tried on a Pixoo64: centered text that is too
+# long still scrolls.
+_SCROLL_ALIGN = 2
 
 
 class PixooOutput(Output):
@@ -141,6 +153,24 @@ class PixooOutput(Output):
             )
             for media_type in ALTERNATE_MEDIA_TYPES
         }
+        self._music_text_font = config.music_text_font
+        if self._music_text_font not in MUSIC_TEXT_FONTS:
+            logger.warning(
+                "outputs.pixoo.music_text_font %r is not one of %s - using %r",
+                self._music_text_font,
+                ", ".join(MUSIC_TEXT_FONTS),
+                MUSIC_TEXT_FONTS[0],
+            )
+            self._music_text_font = MUSIC_TEXT_FONTS[0]
+        self._music_text_case = config.music_text_case
+        if self._music_text_case not in MUSIC_TEXT_CASES:
+            logger.warning(
+                "outputs.pixoo.music_text_case %r is not one of %s - using %r",
+                self._music_text_case,
+                ", ".join(MUSIC_TEXT_CASES),
+                MUSIC_TEXT_CASES[0],
+            )
+            self._music_text_case = MUSIC_TEXT_CASES[0]
         self._music_layout = config.music_layout
         if self._music_layout not in MUSIC_LAYOUTS:
             logger.warning(
@@ -426,7 +456,7 @@ class PixooOutput(Output):
                         "speed": _SCROLL_SPEED,
                         "TextString": text,
                         "color": f"#{r:02X}{g:02X}{b:02X}",
-                        "align": 1,
+                        "align": _SCROLL_ALIGN,
                     }
                 )
         except Exception:
@@ -453,25 +483,30 @@ class PixooOutput(Output):
         showing `at` in the bottom right. Artist and title are drawn in the
         word clock's font and theme when they fit (up to three lines);
         otherwise the top half is left empty and they are returned as two
-        lines of the Pixoo's own scrolling text, in the theme's colors."""
+        lines of the Pixoo's own scrolling text, in the theme's colors.
+        With music_text_font "pixoo" they always use the Pixoo's text, which
+        stands still when it fits and scrolls when it doesn't."""
         size = self.config.size
         quarter = size // 2
         artist = (now_playing.subtitle or now_playing.artist).strip()
         title = now_playing.title.strip()
         lines: list[tuple[str, bool]] = []
         texts: list[ScrollText] = []
-        if self._fits_unscrolled(artist, title):
-            title_lines = word_clock.fit_text(title, 3, size)
-            artist_lines = word_clock.fit_text(artist, 3 - min(len(title_lines), 2), size)
-            title_lines = word_clock.fit_text(title, 3 - len(artist_lines), size)
+        if self._music_text_font == "clock" and self._fits_unscrolled(artist, title):
+            up = self._music_text_case == "upper"
+            title_lines = word_clock.fit_text(title, 3, size, up)
+            artist_lines = word_clock.fit_text(artist, 3 - min(len(title_lines), 2), size, up)
+            title_lines = word_clock.fit_text(title, 3 - len(artist_lines), size, up)
             lines = [(t, True) for t in artist_lines] + [(t, False) for t in title_lines]
         else:
             dim, main = word_clock.theme_colors(self._clock_theme)
+            if self._music_text_case == "upper":
+                artist, title = artist.upper(), title.upper()
             if artist:
-                texts.append((artist.upper(), _SCROLL_ROWS[0], dim))
-                texts.append((title.upper(), _SCROLL_ROWS[1], main))
+                texts.append((artist, _SCROLL_ROWS[0], dim))
+                texts.append((title, _SCROLL_ROWS[1], main))
             else:
-                texts.append((title.upper(), sum(_SCROLL_ROWS) // 2, main))
+                texts.append((title, sum(_SCROLL_ROWS) // 2, main))
         img = word_clock.render_blocks(
             [(lines, (0, 0, size, quarter))] if lines else [],
             size,

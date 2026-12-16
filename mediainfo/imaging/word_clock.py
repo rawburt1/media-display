@@ -414,22 +414,24 @@ def render_lines(
     return render_blocks([(lines, (0, 0, size, height))], size, theme, max_gap)
 
 
-# Characters with a glyph besides A-Z/0-9, and stand-ins for common ones without.
-_KEEP = set("ÅÄÖ :+.-")
+# Characters with a glyph besides A-Z/a-z/0-9, and stand-ins for common ones without.
+_KEEP = set("ÅÄÖåäö :+.-")
 _REPLACE = {"&": "+", "/": "-", "_": "-", "–": "-", "—": "-"}
 
 
-def font_text(text: str) -> str:
-    """Upper-cased text reduced to what the font can draw: accents dropped
-    (except Å/Ä/Ö), a few stand-ins, anything else removed, and no
-    punctuation left dangling at either end."""
+def _drawable(ch: str) -> bool:
+    return "A" <= ch <= "Z" or "a" <= ch <= "z" or "0" <= ch <= "9"
+
+
+def font_text(text: str, upper: bool = True) -> str:
+    """Text reduced to what the font can draw - upper-cased unless upper is
+    False: accents dropped (except Å/Ä/Ö), a few stand-ins, anything else
+    removed, and no punctuation left dangling at either end."""
     out = []
-    for ch in text.upper():
+    for ch in text.upper() if upper else text:
         ch = _REPLACE.get(ch, ch)
-        if ch not in _KEEP and not ("A" <= ch <= "Z" or "0" <= ch <= "9"):
-            ch = "".join(
-                c for c in unicodedata.normalize("NFKD", ch) if "A" <= c <= "Z" or "0" <= c <= "9"
-            )
+        if ch not in _KEEP and not _drawable(ch):
+            ch = "".join(c for c in unicodedata.normalize("NFKD", ch) if _drawable(c))
         elif ch.isspace():
             ch = " "
         out.append(ch)
@@ -442,13 +444,13 @@ def chars_per_line(size: int = 64) -> int:
     return (size + 1) // _ADVANCE
 
 
-def fit_text(text: str, max_lines: int, size: int = 64) -> List[str]:
-    """Word-wrap font_text(text) to lines that fit across the display, at most
-    max_lines of them; a word too long for a line is broken, and text that
-    doesn't fit ends in "."."""
+def fit_text(text: str, max_lines: int, size: int = 64, upper: bool = True) -> List[str]:
+    """Word-wrap font_text(text, upper) to lines that fit across the
+    display, at most max_lines of them; a word too long for a line is
+    broken, and text that doesn't fit ends in "."."""
     per_line = chars_per_line(size)
     words: List[str] = []
-    for word in font_text(text).split():
+    for word in font_text(text, upper).split():
         words += [word[i : i + per_line] for i in range(0, len(word), per_line)]
     lines: List[str] = []
     for word in words:

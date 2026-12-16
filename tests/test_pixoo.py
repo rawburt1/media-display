@@ -875,6 +875,7 @@ def test_scrolling_text_is_sent_after_the_frame_and_cleared_later(tmp_path):
     assert text["TextString"] == "BOHEMIAN RHAPSODY"
     assert text["color"] == "#FFC46E" and text["font"] == 2 and text["TextWidth"] == 64
     assert text["TextId"] == 2 and sent[-2]["TextId"] == 1
+    assert text["align"] == 2  # centered
 
     # A frame without text clears it - once.
     sent.clear()
@@ -1148,3 +1149,58 @@ def test_clock_case_defaults_to_capitals_and_is_passed_to_the_renderer(tmp_path)
 def test_unknown_clock_case_falls_back_to_capitals(tmp_path):
     output = PixooOutput(_config(idle_clock_time_case="x"), _cache(tmp_path))
     assert output._time_case == "upper"
+
+
+def test_music_text_case_defaults_to_capitals(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    with patch.object(word_clock, "render_blocks", wraps=word_clock.render_blocks) as render_blocks:
+        output._split_music_frame(_music("Ett litet ord", "Kent"), img_path, _NOON)
+    assert render_blocks.call_args.args[0][0][0][0] == ("KENT", True)
+
+
+def test_music_text_case_written_keeps_the_names_capitals(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split", music_text_case="written"), _cache(tmp_path))
+    with patch.object(word_clock, "render_blocks", wraps=word_clock.render_blocks) as render_blocks:
+        output._split_music_frame(_music("Ett litet ord", "ABBA"), img_path, _NOON)
+    assert render_blocks.call_args.args[0][0][0] == [
+        ("ABBA", True),
+        ("Ett litet", False),
+        ("ord", False),
+    ]
+    _, texts = output._split_music_frame(
+        _music("Here Comes the Sun (Live)", "Electric Light Orchestra"), img_path, _NOON
+    )
+    assert [t for t, *_ in texts] == ["Electric Light Orchestra", "Here Comes the Sun (Live)"]
+
+
+def test_unknown_music_text_case_falls_back_to_capitals(tmp_path):
+    output = PixooOutput(_config(music_text_case="x"), _cache(tmp_path))
+    assert output._music_text_case == "upper"
+
+
+def test_music_text_font_pixoo_always_uses_the_pixoo_text(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(
+        _config(music_layout="split", music_text_font="pixoo", music_text_case="written"),
+        _cache(tmp_path),
+    )
+    image, texts = output._split_music_frame(_music("Vinterland", "Kent"), img_path, _NOON)
+    dim, main = word_clock.theme_colors("plain")
+    assert texts == [("Kent", 2, dim), ("Vinterland", 16, main)]
+    assert image.crop((0, 0, 64, 32)).getbbox() is None
+
+
+def test_music_text_font_defaults_to_the_clock_font(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    _, texts = output._split_music_frame(_music("Vinterland", "Kent"), img_path, _NOON)
+    assert texts == []
+    assert PixooOutput(_config(music_text_font="x"), _cache(tmp_path))._music_text_font == "clock"

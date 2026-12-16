@@ -179,3 +179,10 @@ def test_sentence_case_renders_differently_from_capitals():
     upper = w.render(reading, 64)
     sentence = w.render(reading, 64, header_case="sentence", time_case="sentence")
     assert upper.tobytes() != sentence.tobytes()
+
+
+def test_font_text_can_keep_the_written_case():
+    assert w.font_text("Here Comes the Sun") == "HERE COMES THE SUN"
+    assert w.font_text("Here Comes the Sun", upper=False) == "Here Comes the Sun"
+    assert w.font_text("Björk & Sigur Rós", upper=False) == "Björk + Sigur Ros"
+    assert w.fit_text("Ett litet ord", 3, upper=False) == ["Ett litet", "ord"]
