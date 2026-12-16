@@ -352,19 +352,18 @@ def test_list_field_with_known_choices_carries_them_through(config_path):
     assert field.choices == ["fade", "slide-left", "slide-right", "slide-up", "slide-down", "zoom"]
 
 
-def test_list_field_choice_labels_and_default_carry_through(config_path):
+def test_choice_button_field_labels_carry_through(config_path):
     pixoo = _by_id(_components(config_path), "outputs.pixoo")
     field = next(
-        f
-        for f in pixoo.essential_fields + pixoo.advanced_fields
-        if f.name == "playing_clock_alternate_media_types"
+        f for f in pixoo.essential_fields + pixoo.advanced_fields if f.name == "episode_display"
     )
-    assert field.choices == ["music", "movie", "episode"]
-    assert field.default == ["music", "movie", "episode"]
+    assert field.widget == "choice_buttons"
+    assert field.default == "auto"
     assert field.choice_labels == {
-        "music": "Music (albums)",
-        "movie": "Movies",
-        "episode": "TV series",
+        "auto": "Auto",
+        "artwork": "Artwork only",
+        "alternate": "Artwork + clock",
+        "clock": "Clock only",
     }
 
 

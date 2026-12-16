@@ -521,6 +521,15 @@ function renderDetailField(field) {
     return renderBrightnessScheduleField(field, value);
   } else if (field.type === 'list') {
     return renderListField(field, value);
+  } else if (field.choices && field.widget === 'choice_buttons') {
+    // One button per choice, the chosen one lit (like the list toggles).
+    var current = (value === undefined || value === null || value === '') ? field.default : value;
+    var labels = field.choice_labels || {};
+    control = '<div class="row-inline">' + field.choices.map(function(ch) {
+      return '<button type="button" class="btn small ' + (ch === current ? '' : 'secondary') + '" '
+        + 'onclick="onDetailFieldChange(\'' + esc(field.name) + '\', \'' + esc(ch) + '\')">'
+        + esc(labels[ch] || ch) + '</button>';
+    }).join('') + '</div>';
   } else if (field.choices) {
     control = '<select onchange="onDetailFieldChange(\'' + esc(field.name) + '\', this.value)">'
       + field.choices.map(function(ch) {

@@ -155,7 +155,6 @@ _SIMPLE_LIST_FIELDS = {
     "ignore_apps",
     "transition_exclude",
     "brightness_schedule",
-    "playing_clock_alternate_media_types",
 }
 
 # Fields given a small structured "start-end" time-range widget client-side
@@ -164,14 +163,20 @@ _SIMPLE_LIST_FIELDS = {
 # with its own dedicated UI section (see _FILTER_FIELD_NAMES).
 _TIME_RANGE_FIELDS = {"screen_off_hours"}
 
-# Friendly names for choice values, per field - shown on a list field's
-# toggle buttons instead of the raw value.
+# Single-choice fields shown as a row of buttons (the chosen one lit)
+# instead of a dropdown.
+_CHOICE_BUTTON_FIELDS = {"music_display", "movie_display", "episode_display"}
+
+# Friendly names for choice values, per field - shown on buttons instead of
+# the raw value.
+_PIXOO_DISPLAY_LABELS = {
+    "auto": "Auto",
+    "artwork": "Artwork only",
+    "alternate": "Artwork + clock",
+    "clock": "Clock only",
+}
 _CHOICE_LABELS: Dict[str, Dict[str, str]] = {
-    "playing_clock_alternate_media_types": {
-        "music": "Music (albums)",
-        "movie": "Movies",
-        "episode": "TV series",
-    },
+    name: _PIXOO_DISPLAY_LABELS for name in _CHOICE_BUTTON_FIELDS
 }
 
 # ---------------------------------------------------------------------------
@@ -523,7 +528,9 @@ _ESSENTIAL_FIELD_NAMES = frozenset(
         "idle_clock_12h",
         "playing_clock_alternate_seconds",
         "clock_only",
-        "playing_clock_alternate_media_types",
+        "music_display",
+        "movie_display",
+        "episode_display",
     }
 )
 
@@ -584,7 +591,9 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "text_removal_method": ["inpaint", "soft_fill", "crop_preference"],
     "idle_clock_phrase": ["tjugo", "halv"],
     "music_layout": ["full", "split"],
-    "playing_clock_alternate_media_types": ["music", "movie", "episode"],
+    "music_display": ["auto", "artwork", "alternate", "clock"],
+    "movie_display": ["auto", "artwork", "alternate", "clock"],
+    "episode_display": ["auto", "artwork", "alternate", "clock"],
     "idle_clock_theme": ["plain", "neon"],
     "idle_clock_style": [
         "words",
@@ -680,7 +689,9 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.idle_clock_phrase": '"tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre".',
     "outputs.pixoo.idle_clock_12h": 'Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem").',
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
-    "outputs.pixoo.playing_clock_alternate_media_types": "Which kinds of media alternate with the word clock (see playing_clock_alternate_seconds). Unticked kinds show only their artwork.",
+    "outputs.pixoo.music_display": "What the Pixoo64 shows while music plays: the album art only, album art and word clock taking turns (Alternate seconds each, a minute if that is 0), or only the word clock. Auto follows the older alternate settings.",
+    "outputs.pixoo.movie_display": "What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
+    "outputs.pixoo.episode_display": "What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.clock_only": "Show only the word clock, also while something is playing - no album art, posters or wallpapers. Pixoo64 only.",
     "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Pixoo64 only.',
     "outputs.pixoo.idle_clock_theme": '"plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon.',
@@ -785,6 +796,8 @@ def _is_required(category: Optional[str], type_name: Optional[str], field_name: 
 def _field_widget(field_name: str) -> Optional[str]:
     if field_name in _TIME_RANGE_FIELDS:
         return "time_range"
+    if field_name in _CHOICE_BUTTON_FIELDS:
+        return "choice_buttons"
     if field_name == "brightness_schedule":
         return "brightness_schedule"
     return None
@@ -866,6 +879,8 @@ def _scalar_fields(
         choices = _ENUM_CHOICES.get(f.name)
         if choices:
             entry["choices"] = choices
+        if f.name in _CHOICE_LABELS:
+            entry["choice_labels"] = _CHOICE_LABELS[f.name]
         fields.append(entry)
     return fields
 

@@ -62,6 +62,13 @@ MUSIC_LAYOUTS = ("full", "split")
 # outputs.pixoo.playing_clock_alternate_media_types choices.
 ALTERNATE_MEDIA_TYPES = ("music", "movie", "episode")
 
+# outputs.pixoo.{music,movie,episode}_display choices.
+DISPLAY_MODES = ("auto", "artwork", "alternate", "clock")
+
+# Alternation's half length when a type is set to "alternate" but
+# playing_clock_alternate_seconds is 0.
+_DEFAULT_ALTERNATE_SECONDS = 60
+
 # _art_drawn when the playing item's frame isn't on screen.
 _NOT_DRAWN = object()
 
@@ -114,6 +121,14 @@ class PixooOutput(Output):
                 ", ".join(sorted(unknown_types)),
                 ", ".join(ALTERNATE_MEDIA_TYPES),
             )
+        # Resolved display mode per media type ("artwork"/"alternate"/
+        # "clock"); other media types always show artwork.
+        self._display_modes = {
+            media_type: self._resolve_display_mode(
+                media_type, getattr(config, f"{media_type}_display")
+            )
+            for media_type in ALTERNATE_MEDIA_TYPES
+        }
         self._music_layout = config.music_layout
         if self._music_layout not in MUSIC_LAYOUTS:
             logger.warning(
@@ -169,6 +184,25 @@ class PixooOutput(Output):
         # PicID of the last frame sent; None = reset before the next one.
         self._pic_id: int | None = None
 
+    def _resolve_display_mode(self, media_type: str, mode: str) -> str:
+        field = f"outputs.pixoo.{media_type}_display"
+        if mode not in DISPLAY_MODES:
+            logger.warning(
+                "%s %r is not one of %s - using auto", field, mode, ", ".join(DISPLAY_MODES)
+            )
+            mode = "auto"
+        if mode == "auto":
+            alternates = self._alternate_seconds > 0 and media_type in self._alternate_types
+            return "alternate" if alternates else "artwork"
+        if self.config.size < 64:
+            if mode != "artwork":
+                logger.warning("%s %s needs a 64x64 Pixoo - showing artwork", field, mode)
+            return "artwork"
+        return mode
+
+    def _half_seconds(self) -> int:
+        return self._alternate_seconds or _DEFAULT_ALTERNATE_SECONDS
+
     def on_schedule_tick(self) -> None:
         self._scheduler.tick()
         if not self._clock_showing and self._art is None:
@@ -191,7 +225,7 @@ class PixooOutput(Output):
         """While something plays: flip between artwork and word clock once
         the current half is over (if alternating), otherwise keep whichever
         is showing current."""
-        due = self._monotonic() - self._phase_started >= self._alternate_seconds
+        due = self._monotonic() - self._phase_started >= self._half_seconds()
         if self._art_alternates and due:
             if self._clock_showing:
                 self._show_art(force=True)
@@ -244,6 +278,12 @@ class PixooOutput(Output):
         # health/alerting (see orchestrator.py:_call_output). Swallowing
         # them here used to mean a Pixoo that dropped off the network was
         # silently reported as healthy.
+        mode = self._display_modes.get(now_playing.media_type, "artwork")
+        if now_playing.source != "idle" and mode == "clock" and not self._clock_only:
+            # Only the word clock for this kind of media.
+            self._art = self._art_item = None
+            self._show_clock()
+            return
         if now_playing.source == "idle" or self._clock_only:
             self._art = self._art_item = None
             if self._clock_enabled:
@@ -279,9 +319,7 @@ class PixooOutput(Output):
         )
         new_item = item != self._art_item
         self._art, self._art_item = art, item
-        self._art_alternates = bool(self._alternate_seconds) and (
-            now_playing.media_type in self._alternate_types
-        )
+        self._art_alternates = mode == "alternate"
         if new_item or not self._art_alternates:
             # Something new started: show its artwork right away and give
             # it a full artwork half before the clock takes over.

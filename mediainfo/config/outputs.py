@@ -143,9 +143,18 @@ class PixooConfig(_OutputFilterMixin):
     # only. Pixoo64 only; uses the idle_clock_* phrase/theme/12h settings
     # but works whether or not idle_clock itself is on.
     playing_clock_alternate_seconds: int = 0
-    # Which media types alternate with the clock: any of "music" (albums),
-    # "movie" and "episode" (TV series). The rest show only their artwork.
-    # Default: all three.
+    # What to show while each kind of media plays: "artwork" (only the
+    # picture), "alternate" (picture and word clock take turns,
+    # playing_clock_alternate_seconds each - 60 if that is 0), "clock" (only
+    # the word clock) or "auto" (default: "alternate" if
+    # playing_clock_alternate_seconds is set and the kind is in
+    # playing_clock_alternate_media_types, else "artwork"). The clock modes
+    # are Pixoo64 only.
+    music_display: str = "auto"
+    movie_display: str = "auto"
+    episode_display: str = "auto"
+    # Older setting, used only by "auto" above: which media types alternate
+    # with the clock - any of "music", "movie", "episode". Default: all.
     playing_clock_alternate_media_types: list = dataclasses.field(
         default_factory=lambda: ["music", "movie", "episode"]
     )

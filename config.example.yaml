@@ -535,9 +535,11 @@ outputs:
     # playing_clock_alternate_seconds: 0  # Pixoo64 only: while something is
     #   playing, alternate artwork and word clock this many seconds each
     #   (60 = a minute of each). 0 = off (artwork only).
-    # playing_clock_alternate_media_types: [music, movie, episode]
-    #   which kinds alternate (music = albums, episode = TV series); the
-    #   rest show only their artwork. Default: all three.
+    # music_display: auto       # Pixoo64: what to show while music, movies
+    # movie_display: auto       #   and TV series play - artwork | alternate
+    # episode_display: auto     #   (artwork and word clock take turns) | clock
+    #   (only the word clock) | auto (alternate if
+    #   playing_clock_alternate_seconds is set, else artwork)
     # clock_only: false         # Pixoo64 only: true = only the word clock,
     #   also while something plays (no artwork at all)
     # music_layout: full        # Pixoo64 only: full (album art fills the screen)

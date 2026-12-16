@@ -246,18 +246,18 @@ def test_schema_marks_known_value_list_fields_with_choices(config_path):
     ]
 
 
-def test_schema_pixoo_alternate_media_types_defaults_to_all_with_labels(config_path):
-    # A toggle list whose default isn't empty - the schema must report the
-    # real default so every button starts active in the UI.
+def test_schema_pixoo_display_modes_are_choice_buttons_with_labels(config_path):
     out = _output(config_path)
     data = _client(out).get("/api/schema").get_json()
-    field = next(
-        f for f in data["outputs"]["pixoo"] if f["name"] == "playing_clock_alternate_media_types"
-    )
-    assert field["type"] == "list"
-    assert field["choices"] == ["music", "movie", "episode"]
-    assert field["default"] == ["music", "movie", "episode"]
-    assert field["choice_labels"]["episode"] == "TV series"
+    fields = {f["name"]: f for f in data["outputs"]["pixoo"]}
+    for name in ("music_display", "movie_display", "episode_display"):
+        field = fields[name]
+        assert field["widget"] == "choice_buttons"
+        assert field["choices"] == ["auto", "artwork", "alternate", "clock"]
+        assert field["default"] == "auto"
+        assert field["choice_labels"]["clock"] == "Clock only"
+    # The older list setting stays valid in YAML but isn't in the form.
+    assert "playing_clock_alternate_media_types" not in fields
 
 
 def test_schema_list_fields_without_known_values_have_no_choices(config_path):

@@ -989,3 +989,81 @@ def test_alternation_with_no_ticked_media_types_shows_only_artwork(tmp_path):
         _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
         clock.now += 600
         assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+# ---------------------------------------------------------------------------
+# Per-type display modes: {music,movie,episode}_display
+# ---------------------------------------------------------------------------
+
+
+def _episode():
+    from mediainfo.models import NowPlaying
+
+    return NowPlaying(source="kodi", media_type="episode", title="Serie", subtitle="S01E01")
+
+
+def test_display_auto_follows_the_older_settings(tmp_path):
+    output = PixooOutput(
+        _config(playing_clock_alternate_seconds=60, playing_clock_alternate_media_types=["music"]),
+        _cache(tmp_path),
+    )
+    assert output._display_modes == {
+        "music": "alternate",
+        "movie": "artwork",
+        "episode": "artwork",
+    }
+    assert PixooOutput(_config(), _cache(tmp_path))._display_modes == {
+        "music": "artwork",
+        "movie": "artwork",
+        "episode": "artwork",
+    }
+
+
+def test_display_clock_shows_only_the_word_clock_for_that_type(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path, seconds=0, episode_display="clock")
+    with render:
+        assert _sent_frames(output, lambda: output.update(_episode(), _artwork(), img_path)) == [
+            clock_frame
+        ]
+        clock.now += 600
+        assert _sent_frames(output, output.on_schedule_tick) == []
+        assert output._clock_showing
+        # Music (auto, alternation off) shows its artwork.
+        song = _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        assert len(song) == 1 and song[0] != clock_frame
+
+
+def test_display_alternate_works_with_alternate_seconds_zero(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(
+        tmp_path, seconds=0, episode_display="alternate"
+    )
+    with render:
+        _sent_frames(output, lambda: output.update(_episode(), _artwork(), img_path))
+        clock.now += 59
+        assert _sent_frames(output, output.on_schedule_tick) == []
+        clock.now += 1
+        assert _sent_frames(output, output.on_schedule_tick) == [clock_frame]
+
+
+def test_display_artwork_overrides_auto_alternation(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output, clock, clock_frame, render = _alternating(tmp_path, music_display="artwork")
+    with render:
+        _sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path))
+        clock.now += 600
+        assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_display_clock_modes_fall_back_to_artwork_on_the_16x16_frame(tmp_path):
+    output = PixooOutput(
+        _config(size=16, music_display="clock", movie_display="alternate"), _cache(tmp_path)
+    )
+    assert output._display_modes["music"] == "artwork"
+    assert output._display_modes["movie"] == "artwork"
+
+
+def test_display_unknown_mode_falls_back_to_auto(tmp_path):
+    output = PixooOutput(_config(movie_display="x"), _cache(tmp_path))
+    assert output._display_modes["movie"] == "artwork"
