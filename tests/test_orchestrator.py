@@ -2521,3 +2521,70 @@ def test_text_enricher_error_does_not_break_the_tick():
 def test_no_text_enrichers_by_default():
     orch = _orchestrator(outputs=[MagicMock()], cache=MagicMock())
     assert orch.text_enrichers == []
+
+
+# Every edition note from the user's list, as it appears after a title.
+_EDITION_NOTES = [
+    "(Remastered)", "(Remaster)", "[Remastered]", "[Remaster]", "- Remastered", "- Remaster",
+    "(Remastered Version)", "(Remastered Edition)", "(Digitally Remastered)",
+    "(Digital Remaster)", "(Digitally Remastered Version)", "(Newly Remastered)",
+    "(2024 Remaster)", "(2024 Remastered)", "(Remastered 2024)", "(Remaster 2024)",
+    "- 2024 Remaster", "- Remastered 2024", "[2024 Remaster]", "[Remastered 2024]",
+    "(2024 Remastered Version)", "(2024 Digital Remaster)", "(Remastered in 2024)",
+    "(2024 Digital Remastered Version)", "(2024 Remastered Edition)",
+    "(24-Bit Remaster)", "(24-Bit Remastered)", "(32-Bit Remastered)",
+    "(96kHz/24bit Remaster)", "(HD Remaster)", "(High Resolution Remaster)",
+    "(DSD Remaster)", "(Stereo Remaster)", "(Mono Remaster)",
+    "(Original Master Remastered)", "(Half-Speed Remastered)",
+    "(Anniversary Remaster)", "(20th Anniversary Remaster)",
+    "(40th Anniversary Remastered)", "(50th Anniversary Remaster)",
+    "(Deluxe Edition Remaster)", "(Special Edition Remastered)",
+    "(Expanded Edition Remaster)", "(Ultimate Remaster)", "(Definitive Remaster)",
+    "(Re-mastered)", "(Re-Master)", "(Re-mastered 2024)", "(2009 RM)", "(RM 2009)",
+    "(Digital Re-master)", "(Remasterizado)", "(Remasterisée)",
+    "- Stereo Version", "- Remastered 1996", "- Mono", "- 2009 Remaster",
+    "– Remastered 2011", "— Single Version", "- Re-mastered 2024", "- RM 2009",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("note", _EDITION_NOTES)
+def test_strips_edition_notes_from_music_title(note):
+    from mediainfo.orchestrator_state import _strip_parenthetical
+
+    assert _strip_parenthetical(f"Here Comes the Sun {note}") == "Here Comes the Sun"
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Part 1 - The Beginning",  # a dash that's part of the real name
+        "Live - Forever",
+        "Hey Jude",
+        "Monolith",  # "mono" only as a whole word
+        "(I Can't Get No) Satisfaction",
+    ],
+)
+def test_keeps_titles_without_edition_notes(title):
+    from mediainfo.orchestrator_state import _strip_parenthetical
+
+    assert _strip_parenthetical(title) == title
+
+
+def test_strips_stacked_edition_notes():
+    from mediainfo.orchestrator_state import _strip_parenthetical
+
+    assert _strip_parenthetical("Song - Remastered 1996 [Mono] (Live)") == "Song"
+
+
+def test_never_strips_a_title_to_nothing():
+    from mediainfo.orchestrator_state import _strip_parenthetical
+
+    assert _strip_parenthetical("(Intro)") == "(Intro)"
+
+
+def test_strips_dash_edition_note_in_orchestrator():
+    now_playing = NowPlaying(source="sonos", media_type="music", title="Help! - Remastered 2009")
+
+    orchestrator = _tick_with_now_playing(now_playing)
+
+    assert orchestrator._groups[0].current.title == "Help!"

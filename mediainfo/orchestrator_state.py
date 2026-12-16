@@ -25,11 +25,36 @@ from mediainfo.outputs.base import Output
 # Anchored to the end so a leading or mid-title "(...)" that's actually
 # part of the song's real name (e.g. "(I Can't Get No) Satisfaction")
 # is left alone.
-_PARENTHETICAL_RE = re.compile(r"(?:\s*\([^)]*\))+\s*$")
+# Square brackets ("[Remastered]", "[2024 Remaster]") are treated the same.
+_PARENTHETICAL_RE = re.compile(r"(?:\s*(?:\([^)]*\)|\[[^\]]*\]))+\s*$")
+
+# A trailing " - ..." edition note, e.g. "- Remastered 1996", "- 2009
+# Remaster", "- Stereo Version", "- Mono". Unlike brackets a dash can be
+# part of the song's real name ("Part 1 - The Beginning"), so only a suffix
+# containing one of these words goes.
+_EDITION_WORDS = (
+    r"re-?master\w*"  # remaster, remastered, re-mastered, remasterizado, ...
+    r"|remasteris\w*"  # remasterisée
+    r"|rm|version|edition|stereo|mono"
+)
+_DASH_EDITION_RE = re.compile(
+    r"\s+[-\u2013\u2014]\s+[^-\u2013\u2014]*\b(?:" + _EDITION_WORDS + r")\b[^-\u2013\u2014]*$",
+    re.IGNORECASE,
+)
 
 
 def _strip_parenthetical(title: str) -> str:
-    return re.sub(r"\s{2,}", " ", _PARENTHETICAL_RE.sub("", title)).strip()
+    """A music title without trailing "(...)"/"[...]" groups and " - ..."
+    edition notes ("Song - Remastered 1996 (Mono)" -> "Song"). Never
+    strips a title down to nothing."""
+    stripped = title
+    while True:
+        shorter = _DASH_EDITION_RE.sub("", _PARENTHETICAL_RE.sub("", stripped))
+        if shorter == stripped:
+            break
+        stripped = shorter
+    stripped = re.sub(r"\s{2,}", " ", stripped).strip()
+    return stripped or title.strip()
 
 
 @dataclasses.dataclass
