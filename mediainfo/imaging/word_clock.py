@@ -232,6 +232,15 @@ def _render_neon(draw: _DrawFn, size: int) -> Image.Image:
     return img
 
 
+def theme_colors(theme: str) -> Tuple[Color, Color]:
+    """The (header, main) text colors of a theme - for text drawn by
+    something else in the clock's colors (e.g. the Pixoo's own scrolling
+    text)."""
+    if theme == "neon":
+        return _NEON_HEADER, _NEON_TIME
+    return _HEADER_COLOR, _TIME_COLOR
+
+
 def _render_themed(draw: _DrawFn, size: int, theme: str) -> Image.Image:
     if theme == "neon":
         return _render_neon(draw, size)
@@ -349,11 +358,16 @@ def font_text(text: str) -> str:
     return " ".join("".join(out).split()).strip(" .:-+")
 
 
+def chars_per_line(size: int = 64) -> int:
+    """How many letters fit across a display this many pixels wide."""
+    return (size + 1) // _ADVANCE
+
+
 def fit_text(text: str, max_lines: int, size: int = 64) -> List[str]:
     """Word-wrap font_text(text) to lines that fit across the display, at most
     max_lines of them; a word too long for a line is broken, and text that
     doesn't fit ends in "."."""
-    per_line = (size + 1) // _ADVANCE
+    per_line = chars_per_line(size)
     words: List[str] = []
     for word in font_text(text).split():
         words += [word[i : i + per_line] for i in range(0, len(word), per_line)]

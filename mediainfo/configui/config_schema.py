@@ -693,7 +693,7 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.movie_display": "What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.episode_display": "What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.clock_only": "Show only the word clock, also while something is playing - no album art, posters or wallpapers. Pixoo64 only.",
-    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Pixoo64 only.',
+    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Names too long to fit scroll across the top instead. Pixoo64 only.',
     "outputs.pixoo.idle_clock_theme": '"plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon.',
     "outputs.ulanzi.screen_off_hours": "Turn the display off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
     "outputs.mqtt.ha_discovery": "Automatically add a mediainfo device with now-playing sensors to Home Assistant.",

@@ -165,7 +165,9 @@ class PixooConfig(_OutputFilterMixin):
     # How music is shown: "full" (default) = album art fills the screen;
     # "split" = artist and song title in the word clock's font and theme
     # (idle_clock_theme) across the top half, the album art shrunk into the
-    # bottom left quarter and a round clock in the bottom right. Pixoo64 only.
+    # bottom left quarter and a round clock in the bottom right. Artist and
+    # title too long for three lines scroll across the top instead (the
+    # Pixoo's own scrolling text, in the theme's colors). Pixoo64 only.
     music_layout: str = "full"
 
 

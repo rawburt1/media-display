@@ -72,6 +72,18 @@ _DEFAULT_ALTERNATE_SECONDS = 60
 # _art_drawn when the playing item's frame isn't on screen.
 _NOT_DRAWN = object()
 
+# Scrolling text drawn by the Pixoo itself (Draw/SendHttpText) on top of a
+# frame: (text, y, (r, g, b)).
+ScrollText = tuple[str, int, tuple[int, int, int]]
+# A playing item's frame: (redraw stamp, image, scrolling texts on top).
+Frame = tuple[Hashable, Image.Image, list[ScrollText]]
+
+# Draw/SendHttpText settings, tried on a Pixoo64: font 2 fits two lines in
+# the top half of the split layout, at y 2 and 16.
+_SCROLL_FONT = 2
+_SCROLL_SPEED = 60
+_SCROLL_ROWS = (2, 16)
+
 
 class PixooOutput(Output):
     name = "pixoo"
@@ -173,7 +185,7 @@ class PixooOutput(Output):
         # None when nothing is playing. Plus which item it belongs to, the
         # stamp now on screen (_NOT_DRAWN if the art isn't showing), and
         # when the current half started (playing_clock_alternate_seconds).
-        self._art: Callable[[], tuple[Hashable, Image.Image]] | None = None
+        self._art: Callable[[], Frame] | None = None
         self._art_item: tuple | None = None
         # Whether the playing item alternates with the clock at all.
         self._art_alternates = False
@@ -183,6 +195,9 @@ class PixooOutput(Output):
         self._now = datetime.datetime.now  # replaced in tests
         # PicID of the last frame sent; None = reset before the next one.
         self._pic_id: int | None = None
+        # Whether scrolling text may be on screen, to be cleared before a
+        # frame without it. True at start: a restart may have left some.
+        self._texts_active = True
 
     def _resolve_display_mode(self, media_type: str, mode: str) -> str:
         field = f"outputs.pixoo.{media_type}_display"
@@ -243,10 +258,10 @@ class PixooOutput(Output):
         """Draw the playing item's frame - unless it's already on screen
         with the same stamp (force: draw anyway, e.g. a new image)."""
         assert self._art is not None
-        stamp, image = self._art()
+        stamp, image, texts = self._art()
         if not force and not self._clock_showing and stamp == self._art_drawn:
             return
-        self._send_image(image)
+        self._send_image(image, texts=texts)
         self._clock_showing = False
         self._clock_drawn = None
         self._art_drawn = stamp
@@ -295,19 +310,20 @@ class PixooOutput(Output):
             self._clock_showing = False
             self._clock_drawn = None
             return
-        art: Callable[[], tuple[Hashable, Image.Image]]
+        art: Callable[[], Frame]
         if self._music_layout == "split" and now_playing.media_type == "music":
 
-            def art() -> tuple[Hashable, Image.Image]:
+            def art() -> Frame:
                 now = self._now()
                 at = datetime.time(now.hour, now.minute)
-                return at, self._split_music_image(now_playing, image_path, at)
+                image, texts = self._split_music_frame(now_playing, image_path, at)
+                return at, image, texts
 
         else:
             image = self._led_image(image_path, self.config.size)
 
-            def art() -> tuple[Hashable, Image.Image]:
-                return None, image
+            def art() -> Frame:
+                return None, image, []
 
         item = (
             now_playing.source,
@@ -347,8 +363,11 @@ class PixooOutput(Output):
         self._clock_showing = False
         self._clock_drawn = None
 
-    def _send_image(self, image: Image.Image, preview: bool = True) -> None:
-        """Push one size x size RGB frame to the display."""
+    def _send_image(
+        self, image: Image.Image, preview: bool = True, texts: list[ScrollText] | None = None
+    ) -> None:
+        """Push one size x size RGB frame to the display, with the Pixoo's
+        own scrolling texts on top (any earlier ones are cleared)."""
         if preview and self.config.preview_path:
             _save_preview(image, Path(self.config.preview_path))
         pixel_data = base64.b64encode(image.tobytes()).decode("ascii")
@@ -373,10 +392,31 @@ class PixooOutput(Output):
                     "PicData": pixel_data,
                 }
             )
+            if texts or self._texts_active:
+                self._post({"Command": "Draw/ClearHttpText"})
+                self._texts_active = False
+            for text_id, (text, y, (r, g, b)) in enumerate(texts or [], start=1):
+                self._texts_active = True
+                self._post(
+                    {
+                        "Command": "Draw/SendHttpText",
+                        "TextId": text_id,
+                        "x": 0,
+                        "y": y,
+                        "dir": 0,
+                        "font": _SCROLL_FONT,
+                        "TextWidth": self.config.size,
+                        "speed": _SCROLL_SPEED,
+                        "TextString": text,
+                        "color": f"#{r:02X}{g:02X}{b:02X}",
+                        "align": 1,
+                    }
+                )
         except Exception:
             # The device may have rebooted or dropped a request - start
-            # over with a fresh id next time.
+            # over with a fresh id next time, and clear any text.
             self._pic_id = None
+            self._texts_active = True
             raise
 
     def _led_image(self, image_path: Path, size: int) -> Image.Image:
@@ -388,28 +428,56 @@ class PixooOutput(Output):
         )
         return Image.open(led_path).convert("RGB")
 
-    def _split_music_image(
+    def _split_music_frame(
         self, now_playing: NowPlaying, image_path: Path, at: datetime.time
-    ) -> Image.Image:
-        """music_layout "split": artist and title in the word clock's font
-        and theme across the top half, the album art shrunk into the bottom
-        left quarter and a round clock showing `at` in the bottom right."""
+    ) -> tuple[Image.Image, list[ScrollText]]:
+        """music_layout "split": artist and title across the top half, the
+        album art shrunk into the bottom left quarter and a round clock
+        showing `at` in the bottom right. Artist and title are drawn in the
+        word clock's font and theme when they fit (up to three lines);
+        otherwise the top half is left empty and they are returned as two
+        lines of the Pixoo's own scrolling text, in the theme's colors."""
         size = self.config.size
         quarter = size // 2
-        artist = now_playing.subtitle or now_playing.artist
-        title_lines = word_clock.fit_text(now_playing.title, 3, size)
-        artist_lines = word_clock.fit_text(artist, 3 - min(len(title_lines), 2), size)
-        title_lines = word_clock.fit_text(now_playing.title, 3 - len(artist_lines), size)
-        lines = [(text, True) for text in artist_lines] + [(text, False) for text in title_lines]
+        artist = (now_playing.subtitle or now_playing.artist).strip()
+        title = now_playing.title.strip()
+        lines: list[tuple[str, bool]] = []
+        texts: list[ScrollText] = []
+        if self._fits_unscrolled(artist, title):
+            title_lines = word_clock.fit_text(title, 3, size)
+            artist_lines = word_clock.fit_text(artist, 3 - min(len(title_lines), 2), size)
+            title_lines = word_clock.fit_text(title, 3 - len(artist_lines), size)
+            lines = [(t, True) for t in artist_lines] + [(t, False) for t in title_lines]
+        else:
+            dim, main = word_clock.theme_colors(self._clock_theme)
+            if artist:
+                texts.append((artist.upper(), _SCROLL_ROWS[0], dim))
+                texts.append((title.upper(), _SCROLL_ROWS[1], main))
+            else:
+                texts.append((title.upper(), sum(_SCROLL_ROWS) // 2, main))
         img = word_clock.render_blocks(
-            [(lines, (0, 0, size, quarter))],
+            [(lines, (0, 0, size, quarter))] if lines else [],
             size,
             theme=self._clock_theme,
             max_gap=3,
             analog=((quarter, quarter, quarter, quarter), at),
         )
         img.paste(self._led_image(image_path, quarter), (0, quarter))
-        return img
+        return img, texts
+
+    def _fits_unscrolled(self, artist: str, title: str) -> bool:
+        """Whether artist and title fit the top half's three lines of the
+        clock font without being cut short."""
+        size = self.config.size
+        needed = len(word_clock.fit_text(artist, 99, size)) + len(
+            word_clock.fit_text(title, 99, size)
+        )
+        # A word longer than a line gets broken mid-word - scroll it instead.
+        per_line = word_clock.chars_per_line(size)
+        too_long = any(
+            len(word) > per_line for word in word_clock.font_text(f"{artist} {title}").split()
+        )
+        return needed <= 3 and not too_long
 
     def _build_led_image(self, img: Image.Image, size: int | None = None) -> tuple:
         """The get_derived_path build callback: optional text removal, then

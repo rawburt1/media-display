@@ -148,13 +148,15 @@ def test_update_sends_correct_commands(tmp_path):
     with patch.object(output, "_post") as mock_post:
         output.update(_now_playing(), _artwork(), img_path)
 
-    assert mock_post.call_count == 4
+    assert mock_post.call_count == 5
     commands = [c.args[0]["Command"] for c in mock_post.call_args_list]
     assert commands == [
         "Channel/GetIndex",
         "Channel/SetIndex",
         "Draw/ResetHttpGifId",
         "Draw/SendHttpGif",
+        # The first frame clears scrolling text a restart may have left.
+        "Draw/ClearHttpText",
     ]
 
 
@@ -215,13 +217,15 @@ def test_on_idle_sends_correct_commands(tmp_path):
     with patch.object(output, "_post") as mock_post:
         output.on_idle()
 
-    assert mock_post.call_count == 4
+    assert mock_post.call_count == 5
     commands = [c.args[0]["Command"] for c in mock_post.call_args_list]
     assert commands == [
         "Channel/GetIndex",
         "Channel/SetIndex",
         "Draw/ResetHttpGifId",
         "Draw/SendHttpGif",
+        # The first frame clears scrolling text a restart may have left.
+        "Draw/ClearHttpText",
     ]
 
 
@@ -770,8 +774,8 @@ def test_music_layout_split_draws_a_round_clock_bottom_right(tmp_path):
 
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
-    ten = output._split_music_image(_music(), img_path, datetime.time(10, 0))
-    quarter_past = output._split_music_image(_music(), img_path, datetime.time(10, 15))
+    ten, _ = output._split_music_frame(_music(), img_path, datetime.time(10, 0))
+    quarter_past, _ = output._split_music_frame(_music(), img_path, datetime.time(10, 15))
     assert ten.crop((32, 32, 64, 64)).getbbox() is not None
     assert ten.crop((32, 32, 64, 64)).tobytes() != quarter_past.crop((32, 32, 64, 64)).tobytes()
     # Only the clock quarter differs.
@@ -823,17 +827,63 @@ def test_music_layout_split_shares_lines_between_artist_and_title(tmp_path):
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
     with patch.object(word_clock, "render_blocks", wraps=word_clock.render_blocks) as render_blocks:
-        output._split_music_image(
-            _music("Bohemian Rhapsody", "Electric Light Orchestra"), img_path, _NOON
-        )
+        _, texts = output._split_music_frame(_music("Ett litet ord", "Kent"), img_path, _NOON)
         long_title = render_blocks.call_args.args[0][0][0]
-        output._split_music_image(_music("Hej", "Electric Light Orchestra"), img_path, _NOON)
-        short_title = render_blocks.call_args.args[0][0][0]
-        output._split_music_image(_music("Untitled", ""), img_path, _NOON)
+        output._split_music_frame(_music("Hej", "Electric Light"), img_path, _NOON)
+        long_artist = render_blocks.call_args.args[0][0][0]
+        output._split_music_frame(_music("Untitled", ""), img_path, _NOON)
         no_artist = render_blocks.call_args.args[0][0][0]
-    assert long_title == [("ELECTRIC.", True), ("BOHEMIAN", False), ("RHAPSODY", False)]
-    assert short_title == [("ELECTRIC", True), ("LIGHT.", True), ("HEJ", False)]
+    assert texts == []
+    assert long_title == [("KENT", True), ("ETT LITET", False), ("ORD", False)]
+    assert long_artist == [("ELECTRIC", True), ("LIGHT", True), ("HEJ", False)]
     assert no_artist == [("UNTITLED", False)]
+
+
+def test_music_layout_split_scrolls_artist_and_title_that_do_not_fit(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    song = _music("Bohemian Rhapsody", "Electric Light Orchestra")
+    image, texts = output._split_music_frame(song, img_path, _NOON)
+    dim, main = word_clock.theme_colors("plain")
+    assert texts == [("ELECTRIC LIGHT ORCHESTRA", 2, dim), ("BOHEMIAN RHAPSODY", 16, main)]
+    assert image.crop((0, 0, 64, 32)).getbbox() is None  # top half left to the Pixoo
+    # A single word too long for a line scrolls rather than breaking.
+    _, texts = output._split_music_frame(
+        _music("Hoppípolla", "Supercalifragilistic"), img_path, _NOON
+    )
+    assert len(texts) == 2
+    _, texts = output._split_music_frame(_music("Supercalifragilistic", ""), img_path, _NOON)
+    assert texts == [("SUPERCALIFRAGILISTIC", 9, main)]
+
+
+def test_scrolling_text_is_sent_after_the_frame_and_cleared_later(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="split"), _cache(tmp_path))
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music("Bohemian Rhapsody", "Electric Light Orchestra"), _artwork(), img_path)
+    commands = [p["Command"] for p in sent]
+    assert commands[-4:] == [
+        "Draw/SendHttpGif",
+        "Draw/ClearHttpText",
+        "Draw/SendHttpText",
+        "Draw/SendHttpText",
+    ]
+    text = sent[-1]
+    assert text["TextString"] == "BOHEMIAN RHAPSODY"
+    assert text["color"] == "#FFC46E" and text["font"] == 2 and text["TextWidth"] == 64
+    assert text["TextId"] == 2 and sent[-2]["TextId"] == 1
+
+    # A frame without text clears it - once.
+    sent.clear()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music("Hej", "Kent"), _artwork(), img_path)
+        output.on_idle()
+    commands = [p["Command"] for p in sent]
+    assert commands.count("Draw/ClearHttpText") == 1
+    assert "Draw/SendHttpText" not in commands
 
 
 def test_music_layout_split_is_ignored_on_the_16x16_frame(tmp_path):

@@ -146,3 +146,10 @@ def test_render_blocks_draws_a_round_clock_in_its_box():
     assert bbox is not None and bbox[0] >= 32 and bbox[1] >= 32
     other = w.render_blocks([], 64, analog=(box, datetime.time(9, 0)))
     assert img.tobytes() != other.tobytes()
+
+
+def test_theme_colors_match_the_clock():
+    assert w.theme_colors("plain") == ((150, 110, 60), (255, 196, 110))
+    assert w.theme_colors("neon") == ((63, 240, 255), (255, 79, 216))
+    assert w.chars_per_line(64) == 10
+    assert w.chars_per_line(32) == 5
