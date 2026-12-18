@@ -194,3 +194,32 @@ def test_index_page_lists_device_urls(tmp_path):
 
 def test_only_album_art_for_music():
     assert EspDisplayOutput.music_album_art_only is True
+
+
+def test_keep_first_image_is_off_by_default(tmp_path):
+    output = _output()
+    output.update(_MUSIC, _ART, _img(tmp_path, "a.jpg", color=(200, 0, 0)))
+    first = output.snapshot()[0]
+    output.update(_MUSIC, _ART, _img(tmp_path, "b.jpg", color=(0, 0, 200)))
+    assert output.snapshot()[0] != first
+
+
+def test_keep_first_image_keeps_the_tracks_first_cover(tmp_path):
+    output = _output(keep_first_image=True)
+    output.update(_MUSIC, _ART, _img(tmp_path, "a.jpg", color=(200, 0, 0)))
+    first = output.snapshot()[0]
+    # A looked-up cover, then a rotation, for the same track: ignored.
+    output.update(_MUSIC, _ART, _img(tmp_path, "b.jpg", color=(0, 0, 200)))
+    output.update(_MUSIC, _ART, _img(tmp_path, "c.jpg", color=(0, 200, 0)))
+    assert output.snapshot()[0] == first
+
+    # A new track gets its own first cover.
+    next_track = NowPlaying(source="sonos", media_type="music", title="Next", subtitle="Artist")
+    output.update(next_track, _ART, _img(tmp_path, "b.jpg", color=(0, 0, 200)))
+    second = output.snapshot()[0]
+    assert second != first
+
+    # After idle, the same track starting again shows its cover again.
+    output.on_idle()
+    output.update(next_track, _ART, _img(tmp_path, "c.jpg", color=(0, 200, 0)))
+    assert output.snapshot()[0] not in ("idle", second)

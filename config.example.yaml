@@ -513,6 +513,8 @@ outputs:
     fit: contain               # contain = black bars, cover = fill and crop
     jpeg_quality: 85
     show_idle_images: false    # false = state "idle", device turns backlight off
+    keep_first_image: false    # true = keep the track's first cover (no switch
+                               #   to a looked-up cover, no rotation)
     allow_media_types:         # album art only
       - music
 

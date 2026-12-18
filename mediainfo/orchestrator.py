@@ -234,7 +234,18 @@ class Orchestrator:
             # timeout), this line is simply never reached again, which is
             # exactly the condition _supervise() needs to detect.
             self._health.record_tick(time.monotonic())
-            self._stop_event.wait(self.poll_interval_seconds)
+            self._stop_event.wait(self._next_wait_seconds())
+
+    def _next_wait_seconds(self) -> float:
+        """The pause before the next tick: poll_interval_seconds, or less
+        when a group is inside its nothing-playing grace window - then the
+        next tick comes as soon as the grace is over, so a stop reaches the
+        outputs one grace period after it was first seen rather than a
+        whole poll interval (plus a tick) later."""
+        grace_left = self._router.seconds_until_grace_ends()
+        if grace_left is None:
+            return self.poll_interval_seconds
+        return min(self.poll_interval_seconds, grace_left)
 
     def _supervise(self) -> None:
         """Runs on its own daemon thread for the orchestrator's whole

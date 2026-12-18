@@ -97,6 +97,18 @@ class EspDisplayOutput(Output):
             self.on_idle()
             return
 
+        if self.config.keep_first_image and now_playing.source != "idle":
+            with self._lock:
+                shown = self._now_playing
+                keep = (
+                    self._jpeg is not None
+                    and shown is not None
+                    and shown.identity == now_playing.identity
+                )
+            if keep:
+                # Same track, already showing its first image - keep it.
+                return
+
         # The caller deletes image_path right after update() returns, so
         # render into memory now (a 480x480 JPEG is well under 100 KB).
         jpeg = render_for_panel(

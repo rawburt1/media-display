@@ -701,6 +701,7 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.esp_display.jpeg_quality": "JPEG quality from 1 to 95. Lower gives smaller files that load faster on the display.",
     "outputs.esp_display.fit": '"contain" shows the whole image with black bars if its shape differs from the screen; "cover" fills the screen and crops the edges.',
     "outputs.esp_display.show_idle_images": "Show idle wallpapers while nothing plays. Leave off to let the display switch its backlight off instead.",
+    "outputs.esp_display.keep_first_image": "Keep the first cover shown for a track (usually the speaker's own, e.g. Sonos') until the track changes, instead of switching to a cover found online and rotating between images.",
     "outputs.pixoo.size": "64 for the Pixoo64 (most common), 16 for the 16×16 Pixel Art LED Frame.",
     "outputs.pixoo.screen_off_hours": "Turn the panel off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
     "outputs.pixoo.crop_strategy": 'How to pick the square crop before downscaling. "automatic" biases toward the top third for portrait sources (posters/covers) and centers otherwise.',

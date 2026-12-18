@@ -210,6 +210,19 @@ class _RoutingEngine:
         if all(g.current is not None and g.current.images for g in self.groups):
             self._idle.clear_if_stale()
 
+    def seconds_until_grace_ends(self) -> Optional[float]:
+        """Seconds until the earliest nothing-playing grace window ends
+        (0 if one already has), or None when no group is inside one - so
+        the orchestrator can poll again right when the grace is over
+        instead of a whole poll interval later."""
+        now = time.monotonic()
+        remaining = [
+            group.nothing_playing_since + self.nothing_playing_grace_seconds - now
+            for group in self.groups
+            if group.current is not None and group.nothing_playing_since is not None
+        ]
+        return max(0.0, min(remaining)) if remaining else None
+
     def _handle_nothing_playing(self, group: _RouteGroup) -> None:
         if group.current is not None:
             now = time.monotonic()

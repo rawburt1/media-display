@@ -393,6 +393,7 @@ Serves the current album art pre-sized for a small ESP32 screen (e.g. Waveshare 
 | `fit` | str | `'contain'` |  |  | "contain" shows the whole image with black bars if its shape differs from the screen; "cover" fills the screen and crops the edges. One of: contain, cover. |
 | `jpeg_quality` | int | `85` |  |  | JPEG quality from 1 to 95. Lower gives smaller files that load faster on the display. |
 | `show_idle_images` | bool | `False` |  |  | Show idle wallpapers while nothing plays. Leave off to let the display switch its backlight off instead. |
+| `keep_first_image` | bool | `False` |  |  | Keep the first cover shown for a track (usually the speaker's own, e.g. Sonos') until the track changes, instead of switching to a cover found online and rotating between images. |
 
 ### Outputs → RSS/Atom feed
 

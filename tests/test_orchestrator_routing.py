@@ -697,3 +697,43 @@ def test_early_artwork_fetch_failure_does_not_block_normal_update():
     orch._tick()
 
     assert events == [("enrich", "Song"), ("update", "http://example.com/sonos-Song.jpg")]
+
+
+# ---------------------------------------------------------------------------
+# Polling again right when the nothing-playing grace ends
+# ---------------------------------------------------------------------------
+
+
+def test_next_tick_comes_when_the_nothing_playing_grace_ends(monkeypatch):
+    import mediainfo.orchestrator_routing as routing
+
+    clock = [1000.0]
+    monkeypatch.setattr(routing.time, "monotonic", lambda: clock[0])
+    sonos = _Source("sonos", _music())
+    output = _output()
+    orch = _orchestrator([sonos], [output], grace=2)
+    orch.poll_interval_seconds = 5
+
+    orch._tick()
+    assert orch._next_wait_seconds() == 5  # playing: the normal interval
+
+    sonos.item = None
+    orch._tick()  # stop first seen: grace starts
+    assert orch._next_wait_seconds() == 2
+    clock[0] += 1.5
+    assert orch._next_wait_seconds() == 0.5
+    clock[0] += 1
+    assert orch._next_wait_seconds() == 0  # overdue: tick right away
+    orch._tick()
+    output.on_idle.assert_called()
+    assert orch._next_wait_seconds() == 5  # idle: back to the normal interval
+
+
+def test_grace_wait_is_never_longer_than_the_poll_interval():
+    sonos = _Source("sonos", _music())
+    orch = _orchestrator([sonos], [_output()], grace=30)
+    orch.poll_interval_seconds = 5
+    orch._tick()
+    sonos.item = None
+    orch._tick()
+    assert orch._next_wait_seconds() == 5

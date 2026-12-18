@@ -349,6 +349,10 @@ class EspDisplayConfig(_OutputFilterMixin):
     # Show idle wallpapers while nothing plays. Off by default: the device
     # sees state "idle" and can switch its backlight off instead.
     show_idle_images: bool = False
+    # Keep the first image shown for a track (usually the source's own
+    # cover, e.g. Sonos') until the track changes: no switch to a cover
+    # found by the artwork lookups, and no rotation between images.
+    keep_first_image: bool = False
     transforms: list = dataclasses.field(default_factory=list)
 
 
