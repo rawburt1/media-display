@@ -988,11 +988,29 @@ def test_music_layout_caption_centers_small_art_with_text_below(tmp_path):
     assert img.crop((0, 55, 64, 57)).getbbox() is None  # no marks in URGENT
 
 
-def test_music_layout_caption_scrolls_long_names_as_a_looping_animation(tmp_path):
+def test_music_layout_caption_leaves_a_long_title_to_the_pixoos_smooth_scrolling(tmp_path):
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
     sent, post = _device()
     song = _music("Go Your Own Way (Remastered)", "Fleetwood Mac")
+    with patch.object(output, "_post", side_effect=post):
+        output.update(song, _artwork(), img_path)
+    gifs = [p for p in sent if p["Command"] == "Draw/SendHttpGif"]
+    assert len(gifs) == 1  # a still picture
+    img = Image.frombytes("RGB", (64, 64), base64.b64decode(gifs[0]["PicData"]))
+    assert img.crop((0, 50, 64, 55)).getbbox() is not None  # the artist, drawn
+    assert img.crop((0, 55, 64, 64)).getbbox() is None  # the title row, left free
+    texts = [p for p in sent if p["Command"] == "Draw/SendHttpText"]
+    assert [(t["TextString"], t["y"], t["color"]) for t in texts] == [
+        ("GO YOUR OWN WAY (REMASTERED)", 55, "#FFFFFF")
+    ]
+
+
+def test_music_layout_caption_scrolls_a_long_artist_as_a_looping_animation(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
+    sent, post = _device()
+    song = _music("Urgent", "Håkan Hellström och Bandet")
     with patch.object(output, "_post", side_effect=post):
         output.update(song, _artwork(), img_path)
     gifs = [p for p in sent if p["Command"] == "Draw/SendHttpGif"]
@@ -1002,10 +1020,11 @@ def test_music_layout_caption_scrolls_long_names_as_a_looping_animation(tmp_path
     assert len({p["PicID"] for p in gifs}) == 1
     assert len({p["PicSpeed"] for p in gifs}) == 1 and gifs[0]["PicSpeed"] > 0
     frames = [Image.frombytes("RGB", (64, 64), base64.b64decode(p["PicData"])) for p in gifs]
-    titles = {f.crop((0, 55, 64, 64)).tobytes() for f in frames}
-    assert len(titles) == len(frames)  # the title moves every frame
-    # The short artist stands still; the art never moves.
-    assert len({f.crop((0, 0, 64, 55)).tobytes() for f in frames}) == 1
+    artists = {f.crop((0, 49, 64, 55)).tobytes() for f in frames}
+    assert len(artists) == len(frames)  # the artist moves every frame
+    # The short title stands still; the art never moves.
+    assert len({f.crop((0, 0, 64, 48)).tobytes() for f in frames}) == 1
+    assert len({f.crop((0, 55, 64, 64)).tobytes() for f in frames}) == 1
     assert "Draw/SendHttpText" not in [p["Command"] for p in sent]
 
 
@@ -1014,11 +1033,11 @@ def test_music_layout_caption_draws_swedish_letters_and_handles_no_artist(tmp_pa
 
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
-    image = output._caption_music_frame(_music("Hej", "Åsa"), img_path)
+    image, _ = output._caption_music_frame(_music("Hej", "Åsa"), img_path)
     assert isinstance(image, Image.Image)
     assert image.crop((0, 49, 64, 50)).getbbox() is not None  # Å's ring above the artist
     assert small_font.normalize("Beyoncé & Jay-Z!") == "BEYONCE & JAY-Z!"
-    image = output._caption_music_frame(_music("Untitled", ""), img_path)
+    image, _ = output._caption_music_frame(_music("Untitled", ""), img_path)
     assert isinstance(image, Image.Image)
     assert image.crop((0, 48, 64, 55)).getbbox() is None
 

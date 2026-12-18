@@ -111,8 +111,11 @@ _CAPTION_ARTIST_Y = 50
 _CAPTION_TITLE_Y = 57
 _CAPTION_ARTIST_COLOR = (150, 150, 150)
 _CAPTION_TITLE_COLOR = (255, 255, 255)
-# Text too wide for the screen scrolls as an animation that loops: the
-# text goes round once per loop, with this gap before it comes back.
+_CAPTION_SCROLL_Y = 55
+# A title too wide for the screen is drawn and scrolled by the Pixoo
+# itself (Draw/SendHttpText), smoothly, at this row - its own font, not
+# the 7-row one. An artist too wide scrolls as an animation that loops:
+# the text goes round once per loop, with this gap before it comes back.
 # The Pixoo takes at most ~60 frames per animation, and each one is a
 # separate request, so loops are kept to _CAPTION_MAX_FRAMES frames:
 # long names take bigger steps instead, at _CAPTION_SCROLL_SPEED pixels
@@ -396,10 +399,10 @@ class PixooOutput(Output):
                 return at, image, texts
 
         elif self._music_layout == "caption" and now_playing.media_type == "music":
-            caption = self._caption_music_frame(now_playing, image_path)
+            caption, caption_texts = self._caption_music_frame(now_playing, image_path)
 
             def art() -> Frame:
-                return None, caption, []
+                return None, caption, caption_texts
 
         elif self._music_layout == "banner" and now_playing.media_type == "music":
             banner, banner_texts = self._banner_music_frame(now_playing, image_path)
@@ -589,16 +592,23 @@ class PixooOutput(Output):
 
     def _caption_music_frame(
         self, now_playing: NowPlaying, image_path: Path
-    ) -> Image.Image | Animation:
+    ) -> tuple[Image.Image | Animation, list[ScrollText]]:
         """music_layout "caption": the album art 48x48 at the top, centered
         on black, with the artist in small grey letters and the title in
-        larger white ones underneath, both in capitals. A name too wide
-        for the screen scrolls: then this is an animation that loops."""
+        larger white ones underneath, both in capitals. A title too wide
+        for the screen is left to the Pixoo's own text, which scrolls it
+        smoothly; an artist too wide scrolls as an animation that loops."""
         size = self.config.size
         base = Image.new("RGB", (size, size))
         base.paste(self._led_image(image_path, _CAPTION_ART), ((size - _CAPTION_ART) // 2, 0))
         artist = small_font.normalize(now_playing.subtitle or now_playing.artist)
         title = word_clock.font_text(now_playing.title)
+        texts: list[ScrollText] = []
+        if title and word_clock.text_width(title) > size:
+            texts.append(
+                (now_playing.title.strip().upper(), _CAPTION_SCROLL_Y, _CAPTION_TITLE_COLOR)
+            )
+            title = ""
         # (text, width, top row, color, draw function); the 5x7 font's
         # glyphs have two rows for marks above the letter.
         lines = [
@@ -635,9 +645,9 @@ class PixooOutput(Output):
                 draw(img, text, x + loop, y, color)
             frames.append(img)
         if count == 1:
-            return frames[0]
+            return frames[0], texts
         step = max(loops) / count
-        return frames, max(1, round(1000 * step / _CAPTION_SCROLL_SPEED))
+        return (frames, max(1, round(1000 * step / _CAPTION_SCROLL_SPEED))), texts
 
     def _fits_unscrolled(self, artist: str, title: str) -> bool:
         """Whether artist and title fit the top half's three lines of the
