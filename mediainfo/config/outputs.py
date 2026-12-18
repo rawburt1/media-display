@@ -178,7 +178,9 @@ class PixooConfig(_OutputFilterMixin):
     # across the top two lines (the Pixoo's own text, scrolling when too
     # long). "caption" = the album art 48x48, centered on black, with the
     # artist (5-pixel grey capitals) and title (7-pixel white capitals)
-    # underneath; names too wide for the screen scroll. Pixoo64 only.
+    # underneath; names too wide for the screen scroll. "slides" = the album
+    # art full screen for 12 s, then artist and title full screen for 4 s in
+    # colors from the album art (long names wrap). Pixoo64 only.
     music_layout: str = "full"
     # How the split layout writes artist and title: "upper" (default, all
     # capitals) or "written" (as the names are written, e.g. "Here Comes

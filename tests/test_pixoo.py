@@ -988,29 +988,11 @@ def test_music_layout_caption_centers_small_art_with_text_below(tmp_path):
     assert img.crop((0, 55, 64, 57)).getbbox() is None  # no marks in URGENT
 
 
-def test_music_layout_caption_leaves_a_long_title_to_the_pixoos_smooth_scrolling(tmp_path):
+def test_music_layout_caption_scrolls_long_names_as_a_looping_animation(tmp_path):
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
     sent, post = _device()
     song = _music("Go Your Own Way (Remastered)", "Fleetwood Mac")
-    with patch.object(output, "_post", side_effect=post):
-        output.update(song, _artwork(), img_path)
-    gifs = [p for p in sent if p["Command"] == "Draw/SendHttpGif"]
-    assert len(gifs) == 1  # a still picture
-    img = Image.frombytes("RGB", (64, 64), base64.b64decode(gifs[0]["PicData"]))
-    assert img.crop((0, 50, 64, 55)).getbbox() is not None  # the artist, drawn
-    assert img.crop((0, 55, 64, 64)).getbbox() is None  # the title row, left free
-    texts = [p for p in sent if p["Command"] == "Draw/SendHttpText"]
-    assert [(t["TextString"], t["y"], t["color"]) for t in texts] == [
-        ("GO YOUR OWN WAY (REMASTERED)", 55, "#FFFFFF")
-    ]
-
-
-def test_music_layout_caption_scrolls_a_long_artist_as_a_looping_animation(tmp_path):
-    img_path = _save_image(tmp_path / "art.jpg")
-    output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
-    sent, post = _device()
-    song = _music("Urgent", "Håkan Hellström och Bandet")
     with patch.object(output, "_post", side_effect=post):
         output.update(song, _artwork(), img_path)
     gifs = [p for p in sent if p["Command"] == "Draw/SendHttpGif"]
@@ -1020,11 +1002,10 @@ def test_music_layout_caption_scrolls_a_long_artist_as_a_looping_animation(tmp_p
     assert len({p["PicID"] for p in gifs}) == 1
     assert len({p["PicSpeed"] for p in gifs}) == 1 and gifs[0]["PicSpeed"] > 0
     frames = [Image.frombytes("RGB", (64, 64), base64.b64decode(p["PicData"])) for p in gifs]
-    artists = {f.crop((0, 49, 64, 55)).tobytes() for f in frames}
-    assert len(artists) == len(frames)  # the artist moves every frame
-    # The short title stands still; the art never moves.
-    assert len({f.crop((0, 0, 64, 48)).tobytes() for f in frames}) == 1
-    assert len({f.crop((0, 55, 64, 64)).tobytes() for f in frames}) == 1
+    titles = {f.crop((0, 55, 64, 64)).tobytes() for f in frames}
+    assert len(titles) == len(frames)  # the title moves every frame
+    # The short artist stands still; the art never moves.
+    assert len({f.crop((0, 0, 64, 55)).tobytes() for f in frames}) == 1
     assert "Draw/SendHttpText" not in [p["Command"] for p in sent]
 
 
@@ -1033,17 +1014,83 @@ def test_music_layout_caption_draws_swedish_letters_and_handles_no_artist(tmp_pa
 
     img_path = _save_image(tmp_path / "art.jpg")
     output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
-    image, _ = output._caption_music_frame(_music("Hej", "Åsa"), img_path)
+    image = output._caption_music_frame(_music("Hej", "Åsa"), img_path)
     assert isinstance(image, Image.Image)
     assert image.crop((0, 49, 64, 50)).getbbox() is not None  # Å's ring above the artist
     assert small_font.normalize("Beyoncé & Jay-Z!") == "BEYONCE & JAY-Z!"
-    image, _ = output._caption_music_frame(_music("Untitled", ""), img_path)
+    image = output._caption_music_frame(_music("Untitled", ""), img_path)
     assert isinstance(image, Image.Image)
     assert image.crop((0, 48, 64, 55)).getbbox() is None
 
 
 def test_music_layout_caption_is_ignored_on_the_16x16_frame(tmp_path):
     output = PixooOutput(_config(music_layout="caption", size=16), _cache(tmp_path))
+    assert output._music_layout == "full"
+
+
+# ---------------------------------------------------------------------------
+# music_layout: slides
+# ---------------------------------------------------------------------------
+
+
+def test_music_layout_slides_loops_12_seconds_of_art_and_4_of_text(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg", color=(200, 100, 50))
+    output = PixooOutput(_config(music_layout="slides"), _cache(tmp_path))
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music("Urgent", "Foreigner"), _artwork(), img_path)
+    gifs = [p for p in sent if p["Command"] == "Draw/SendHttpGif"]
+    assert [p["PicOffset"] for p in gifs] == [0, 1, 2, 3]
+    assert {p["PicNum"] for p in gifs} == {4} and {p["PicSpeed"] for p in gifs} == {4000}
+    frames = [base64.b64decode(p["PicData"]) for p in gifs]
+    cover = output._led_image(img_path, 64).tobytes()
+    assert frames[:3] == [cover] * 3
+    text = Image.frombytes("RGB", (64, 64), frames[3])
+    assert text.getpixel((0, 0)) == (0, 0, 0) and text.getbbox() is not None
+    assert "Draw/SendHttpText" not in [p["Command"] for p in sent]
+
+
+def test_music_layout_slides_colors_text_from_the_cover(tmp_path):
+    from mediainfo.outputs.pixoo import _text_colors
+
+    two = Image.new("RGB", (64, 64), (200, 30, 30))
+    two.paste((20, 40, 160), (0, 0, 64, 20))
+    title, artist = _text_colors(two)
+    assert title[0] > title[2] and max(title) >= 200  # red, brightened
+    assert artist[2] > artist[0] and max(artist) >= 200  # blue, brightened
+    # One color: the artist gets a dimmer shade of it.
+    title, artist = _text_colors(Image.new("RGB", (64, 64), (30, 160, 30)))
+    assert max(title) >= 200 and artist == tuple(c * 3 // 5 for c in title)
+    # No real color: white and grey.
+    assert _text_colors(Image.new("RGB", (64, 64), (90, 90, 90))) == (
+        (255, 255, 255),
+        (150, 150, 150),
+    )
+
+
+def test_music_layout_slides_wraps_long_names_on_the_text_slide(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="slides"), _cache(tmp_path))
+    song = _music("Go Your Own Way (Remastered)", "Fleetwood Mac")
+    with patch.object(word_clock, "draw_text", wraps=word_clock.draw_text) as draw:
+        frames, _ = output._slides_music_frames(song, img_path)
+    lines = [c.args[1] for c in draw.call_args_list]
+    assert lines == ["FLEETWOOD", "MAC", "GO YOUR", "OWN WAY", "REMASTERED"]
+    tops = [c.args[3] for c in draw.call_args_list]
+    assert tops[0] >= 0 and tops[-1] + 9 <= 64
+    # Written case keeps the names' own capitals.
+    output = PixooOutput(
+        _config(music_layout="slides", music_text_case="written"), _cache(tmp_path)
+    )
+    with patch.object(word_clock, "draw_text", wraps=word_clock.draw_text) as draw:
+        output._slides_music_frames(_music("Urgent", "Foreigner"), img_path)
+    assert [c.args[1] for c in draw.call_args_list] == ["Foreigner", "Urgent"]
+
+
+def test_music_layout_slides_is_ignored_on_the_16x16_frame(tmp_path):
+    output = PixooOutput(_config(music_layout="slides", size=16), _cache(tmp_path))
     assert output._music_layout == "full"
 
 

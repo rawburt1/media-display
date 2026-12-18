@@ -576,6 +576,8 @@ outputs:
     #   banner across the top two lines, scrolling when too long)
     #   | caption (48x48 album art centered on black, artist in small grey
     #   letters and title in white underneath, scrolling when too long)
+    #   | slides (album art full screen 12 s, then artist + title full
+    #   screen 4 s in colors from the album art; long names wrap)
     # music_text_case: upper    # split/banner artist/title: upper (all
     #   capitals) | written (as the names are written: "Here Comes the Sun")
     # music_text_font: clock    # split layout's artist/title: clock (the word

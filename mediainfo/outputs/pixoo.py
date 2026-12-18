@@ -10,6 +10,7 @@ import base64
 import datetime
 import functools
 import hashlib
+import math
 import json
 import logging
 import time
@@ -23,6 +24,7 @@ from mediainfo.cache import ImageCache
 from mediainfo.config import PixooConfig
 from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
 from mediainfo.imaging import small_font, word_clock
+from mediainfo.imaging.colors import dominant_colors
 from mediainfo.imaging.led_image import prepare_led_image
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs.base import Output
@@ -59,8 +61,10 @@ _PIC_ID_LIMIT = 32
 # a round clock in the bottom right; "banner" = the album art fills the
 # screen, with artist and title scrolling on a dark banner across the top;
 # "caption" = a 48x48 album art centered on black, the artist (small grey
-# letters) and title (white) underneath, scrolling when too long.
-MUSIC_LAYOUTS = ("full", "split", "banner", "caption")
+# letters) and title (white) underneath, scrolling when too long;
+# "slides" = the album art full screen for 12 seconds, then the artist and
+# title full screen for 4, in colors taken from the album art, looping.
+MUSIC_LAYOUTS = ("full", "split", "banner", "caption", "slides")
 
 # outputs.pixoo.music_text_case: artist and title in "upper" case, or as
 # "written" (the names' own capitals).
@@ -111,11 +115,8 @@ _CAPTION_ARTIST_Y = 50
 _CAPTION_TITLE_Y = 57
 _CAPTION_ARTIST_COLOR = (150, 150, 150)
 _CAPTION_TITLE_COLOR = (255, 255, 255)
-_CAPTION_SCROLL_Y = 55
-# A title too wide for the screen is drawn and scrolled by the Pixoo
-# itself (Draw/SendHttpText), smoothly, at this row - its own font, not
-# the 7-row one. An artist too wide scrolls as an animation that loops:
-# the text goes round once per loop, with this gap before it comes back.
+# Text too wide for the screen scrolls as an animation that loops: the
+# text goes round once per loop, with this gap before it comes back.
 # The Pixoo takes at most ~60 frames per animation, and each one is a
 # separate request, so loops are kept to _CAPTION_MAX_FRAMES frames:
 # long names take bigger steps instead, at _CAPTION_SCROLL_SPEED pixels
@@ -123,6 +124,19 @@ _CAPTION_SCROLL_Y = 55
 _CAPTION_SCROLL_GAP = 16
 _CAPTION_MAX_FRAMES = 40
 _CAPTION_SCROLL_SPEED = 20
+# music_layout "slides": seconds of album art, then of artist and title.
+# Sent as one looping animation the Pixoo plays by itself - all frames
+# last equally long, so the art is repeated to make up its share.
+_SLIDES_ART_SECONDS = 12
+_SLIDES_TEXT_SECONDS = 4
+# Lines of text on the text slide, and at most how many the artist gets.
+_SLIDES_LINES = 6
+_SLIDES_MAX_GAP = 4
+# Text colors from the album art are brightened to at least this much in
+# their strongest channel, so they read well on black; grey art gives
+# white and grey.
+_SLIDES_MIN_BRIGHTNESS = 200
+_SLIDES_FALLBACK = ((255, 255, 255), (150, 150, 150))
 # 1 = left, 2 = centered - tried on a Pixoo64: centered text that is too
 # long still scrolls.
 _SCROLL_ALIGN = 2
@@ -398,11 +412,17 @@ class PixooOutput(Output):
                 image, texts = self._split_music_frame(now_playing, image_path, at)
                 return at, image, texts
 
-        elif self._music_layout == "caption" and now_playing.media_type == "music":
-            caption, caption_texts = self._caption_music_frame(now_playing, image_path)
+        elif self._music_layout == "slides" and now_playing.media_type == "music":
+            slides = self._slides_music_frames(now_playing, image_path)
 
             def art() -> Frame:
-                return None, caption, caption_texts
+                return None, slides, []
+
+        elif self._music_layout == "caption" and now_playing.media_type == "music":
+            caption = self._caption_music_frame(now_playing, image_path)
+
+            def art() -> Frame:
+                return None, caption, []
 
         elif self._music_layout == "banner" and now_playing.media_type == "music":
             banner, banner_texts = self._banner_music_frame(now_playing, image_path)
@@ -592,23 +612,16 @@ class PixooOutput(Output):
 
     def _caption_music_frame(
         self, now_playing: NowPlaying, image_path: Path
-    ) -> tuple[Image.Image | Animation, list[ScrollText]]:
+    ) -> Image.Image | Animation:
         """music_layout "caption": the album art 48x48 at the top, centered
         on black, with the artist in small grey letters and the title in
-        larger white ones underneath, both in capitals. A title too wide
-        for the screen is left to the Pixoo's own text, which scrolls it
-        smoothly; an artist too wide scrolls as an animation that loops."""
+        larger white ones underneath, both in capitals. A name too wide
+        for the screen scrolls: then this is an animation that loops."""
         size = self.config.size
         base = Image.new("RGB", (size, size))
         base.paste(self._led_image(image_path, _CAPTION_ART), ((size - _CAPTION_ART) // 2, 0))
         artist = small_font.normalize(now_playing.subtitle or now_playing.artist)
         title = word_clock.font_text(now_playing.title)
-        texts: list[ScrollText] = []
-        if title and word_clock.text_width(title) > size:
-            texts.append(
-                (now_playing.title.strip().upper(), _CAPTION_SCROLL_Y, _CAPTION_TITLE_COLOR)
-            )
-            title = ""
         # (text, width, top row, color, draw function); the 5x7 font's
         # glyphs have two rows for marks above the letter.
         lines = [
@@ -645,9 +658,44 @@ class PixooOutput(Output):
                 draw(img, text, x + loop, y, color)
             frames.append(img)
         if count == 1:
-            return frames[0], texts
+            return frames[0]
         step = max(loops) / count
-        return (frames, max(1, round(1000 * step / _CAPTION_SCROLL_SPEED))), texts
+        return frames, max(1, round(1000 * step / _CAPTION_SCROLL_SPEED))
+
+    def _slides_music_frames(self, now_playing: NowPlaying, image_path: Path) -> Animation:
+        """music_layout "slides": the album art full screen, then the
+        artist and title full screen on black in two colors picked from
+        the album art (title the most vivid), as one looping animation."""
+        size = self.config.size
+        cover = self._led_image(image_path, size)
+        title_color, artist_color = _text_colors(cover)
+        up = self._music_text_case == "upper"
+        artist = (now_playing.subtitle or now_playing.artist).strip()
+        title = now_playing.title.strip()
+        # Share the lines: the title first gets what it needs (leaving
+        # the artist at least two), then the artist, then the title again.
+        title_lines = word_clock.fit_text(title, _SLIDES_LINES - 2, size, up) if title else []
+        artist_lines = (
+            word_clock.fit_text(artist, _SLIDES_LINES - max(1, len(title_lines)), size, up)
+            if artist
+            else []
+        )
+        title_lines = (
+            word_clock.fit_text(title, _SLIDES_LINES - len(artist_lines), size, up) if title else []
+        )
+        lines = [(t, artist_color) for t in artist_lines] + [(t, title_color) for t in title_lines]
+        text = Image.new("RGB", (size, size))
+        glyph_height = 9  # the 5x7 font's rows, marks above the letter included
+        gap = 0
+        if len(lines) > 1:
+            gap = min(_SLIDES_MAX_GAP, (size - len(lines) * glyph_height) // (len(lines) - 1))
+        y = (size - len(lines) * glyph_height - max(0, len(lines) - 1) * gap) // 2
+        for line, color in lines:
+            word_clock.draw_text(text, line, (size - word_clock.text_width(line)) // 2, y, color)
+            y += glyph_height + gap
+        unit = math.gcd(_SLIDES_ART_SECONDS, _SLIDES_TEXT_SECONDS)
+        frames = [cover] * (_SLIDES_ART_SECONDS // unit) + [text] * (_SLIDES_TEXT_SECONDS // unit)
+        return frames, unit * 1000
 
     def _fits_unscrolled(self, artist: str, title: str) -> bool:
         """Whether artist and title fit the top half's three lines of the
@@ -728,6 +776,42 @@ class PixooOutput(Output):
         except ValueError:
             return {}
         return reply if isinstance(reply, dict) else {}
+
+
+def _text_colors(cover: Image.Image) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """Two text colors from the album art for a black background: (the
+    most vivid, the one most different from it), both brightened
+    to read well. Art without real color gives white and grey."""
+
+    def vividness(color: tuple[int, int, int]) -> float:
+        high, low = max(color), min(color)
+        return (high - low) / 255 if high else 0.0
+
+    def brightened(color: tuple[int, int, int]) -> tuple[int, int, int]:
+        high = max(color)
+        if high >= _SLIDES_MIN_BRIGHTNESS:
+            return color
+        scale = _SLIDES_MIN_BRIGHTNESS / max(1, high)
+        return (
+            min(255, round(color[0] * scale)),
+            min(255, round(color[1] * scale)),
+            min(255, round(color[2] * scale)),
+        )
+
+    colors = [c for c in dominant_colors(cover, 8) if vividness(c) >= 0.2 and max(c) >= 40]
+    if not colors:
+        return _SLIDES_FALLBACK
+    colors.sort(key=vividness, reverse=True)
+    first = brightened(colors[0])
+
+    def distance(color: tuple[int, int, int]) -> int:
+        return sum(abs(a - b) for a, b in zip(first, color))
+
+    others = sorted((brightened(c) for c in colors[1:]), key=distance, reverse=True)
+    if others and distance(others[0]) >= 120:
+        return first, others[0]
+    # Only one real color: the artist gets a dimmer shade of it.
+    return first, (first[0] * 3 // 5, first[1] * 3 // 5, first[2] * 3 // 5)
 
 
 def _save_preview(image: Image.Image, path: Path) -> None:
