@@ -44,6 +44,7 @@ Currently implemented:
 
 - **Pixoo64** (local HTTP API), **web page** (`http://<host>:8090/`), and **Google Nest Hub** (Cast) — each rotate between all available poster/fanart images for the current item on their own randomized schedule; each one picks its own shuffled order, so they don't all show the same image at the same time
 - **Folder export** — mirrors all of the current item's artwork to a local directory
+- **ESP32 display** (`http://<host>:8090/esp_display`) — serves the current album art pre-sized as a baseline JPEG for a small ESPHome screen; a ready-made config for the Waveshare ESP32-S3-Touch-LCD-4 is in [docs/esphome/](docs/esphome/waveshare-esp32-s3-touch-lcd-4.yaml). Off by default.
 - **Ulanzi TC001** (AWTRIX3) — shows the current item as scrolling text instead of artwork (e.g. "Artist - Song", "Title (Year)", "Show s01e01")
 - **Video output** — serves a full-screen web player that shows idle stock-footage clips (Pexels/Pixabay) and switches to artwork when something plays
 - **Info output** (`http://<host>:8090/info`) — pairs the current artwork at its original (high) resolution with the Wikipedia summary text

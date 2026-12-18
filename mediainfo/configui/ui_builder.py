@@ -75,6 +75,7 @@ _PAGE_LINK_LABELS = {
     "themes": "Themes Overlay",
     "info": "Info Display",
     "feed": "RSS / Atom Feed",
+    "esp_display": "ESP32 Display Status",
     "video": "Video Display",
     "nest_hub": "Nest Hub Display",
 }

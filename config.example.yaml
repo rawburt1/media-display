@@ -494,6 +494,25 @@ outputs:
   #     host: 192.168.1.11
   #     topic: bedroom/media
 
+  # ESP32 display: serves the current artwork resized to the panel's exact
+  # resolution as a baseline JPEG (what microcontroller JPEG decoders can
+  # read), for an ESPHome device to fetch. Served under /esp_display:
+  #   /esp_display/state      "idle", or a version token that changes with the image
+  #   /esp_display/image.jpg  the current image (404 while idle)
+  #   /esp_display/api/state  JSON with title/artist/album
+  #   /esp_display/           status page with a preview and these URLs
+  # Ready-made ESPHome config for the Waveshare ESP32-S3-Touch-LCD-4:
+  # docs/esphome/waveshare-esp32-s3-touch-lcd-4.yaml
+  esp_display:
+    enabled: false
+    width: 480
+    height: 480
+    fit: contain               # contain = black bars, cover = fill and crop
+    jpeg_quality: 85
+    show_idle_images: false    # false = state "idle", device turns backlight off
+    allow_media_types:         # album art only
+      - music
+
   # Google Nest Hub (or any Google Cast display).
   # The Nest Hub fetches the image over HTTP, so this machine's LAN address
   # must be reachable from the device.

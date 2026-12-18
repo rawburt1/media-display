@@ -44,7 +44,7 @@ from typing import Any, Dict, Optional, Tuple
 # Local servers this process itself runs - "testing" them means confirming
 # the embedded Flask app is actually answering, not reaching some other
 # device.
-_SELF_HOSTED_OUTPUT_TYPES = {"web", "info", "feed", "video", "config"}
+_SELF_HOSTED_OUTPUT_TYPES = {"web", "info", "feed", "video", "config", "esp_display"}
 
 # (output type -> (field holding the address, default port if config has
 # no explicit port field)).

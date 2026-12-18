@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Display</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #ddd; margin: 2rem; }
+  img { width: 240px; height: 240px; background: #000; border: 1px solid #333; display: block; }
+  code { background: #222; padding: .1rem .3rem; border-radius: 3px; }
+  li { margin: .3rem 0; }
+</style>
+</head>
+<body>
+<h1>ESP32 Display</h1>
+{% if version == "idle" %}
+  <p>Nothing playing right now. The display should be dark.</p>
+{% else %}
+  <p>Now showing: {{ now_playing.title if now_playing else "" }}{% if now_playing and now_playing.subtitle %} by {{ now_playing.subtitle }}{% endif %}</p>
+  <img src="{{ url_for('.image', v=version) }}" alt="Current image" width="{{ width }}" height="{{ height }}">
+{% endif %}
+<h2>Addresses for the device</h2>
+<ul>
+  <li>State: <code>{{ base }}/state</code></li>
+  <li>Image ({{ width }}x{{ height }} JPEG): <code>{{ base }}/image.jpg</code></li>
+  <li>Details (JSON): <code>{{ base }}/api/state</code></li>
+</ul>
+</body>
+</html>

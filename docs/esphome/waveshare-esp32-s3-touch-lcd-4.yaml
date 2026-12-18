@@ -1,0 +1,193 @@
+# ESPHome config: Waveshare ESP32-S3-Touch-LCD-4 (480x480) as an album art
+# display for media-display's `esp_display` output.
+#
+# How it works: every 2 s the device asks media-display for
+# <media_display>/state. The answer is "idle" or a short version token.
+# When the token changes, it downloads <media_display>/image.jpg (already
+# resized to 480x480 baseline JPEG by media-display) and draws it. On "idle"
+# the backlight goes off. If media-display is unreachable, the last image
+# stays on screen.
+#
+# Before flashing:
+#   1. Enable the output in media-display's config.yaml:
+#        outputs:
+#          esp_display:
+#            enabled: true
+#            allow_media_types: [music]
+#   2. Set `media_display` below to http://<media-display host>:<http.port>/esp_display
+#      (open that address in a browser: it shows a preview and the URLs).
+#   3. Put wifi_ssid / wifi_password (and api_key / ota_password if you
+#      keep those blocks) in your ESPHome secrets.yaml.
+#   4. esphome run waveshare-esp32-s3-touch-lcd-4.yaml   (first flash over USB)
+#
+# BOARD REVISION: the hardware section (IO expander, reset/backlight pins)
+# below matches board revision 4.0, which uses Waveshare's CH32V003-based
+# IO expander at I2C address 0x24. Older revisions use a TCA9554 expander
+# (ESPHome's `pca9554` platform) with a different pin mapping: check the
+# revision printed on the board and Waveshare's schematic for it. Based on
+# the community config at
+# https://github.com/PedanticAvenger/Waveshare_ESP32-S3-TOUCH-LCD-4
+
+substitutions:
+  name: album-art-display
+  media_display: "http://192.168.1.10:8090/esp_display"
+
+esphome:
+  name: ${name}
+  friendly_name: Album art display
+  on_boot:
+    priority: -100
+    then:
+      - light.turn_off: display_backlight
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      # Keeps the screen from flickering during OTA updates.
+      CONFIG_SPIRAM_XIP_FROM_PSRAM: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+# Optional: Home Assistant integration (exposes the backlight as a light).
+api:
+
+ota:
+  - platform: esphome
+
+# ---------------------------------------------------------------------------
+# Hardware (board revision 4.0)
+# ---------------------------------------------------------------------------
+
+i2c:
+  - id: bus_a
+    sda: GPIO15
+    scl: GPIO7
+    frequency: 400kHz
+
+# 3-wire SPI the ST7701 panel controller is initialised over (the
+# picture itself goes over the parallel RGB bus set up by the model preset).
+spi:
+  - id: lcd_spi
+    clk_pin: GPIO2
+    mosi_pin: GPIO1
+
+# Rev 4.0 IO expander (built into ESPHome 2026.x; older ESPHome needs
+# external_components: github://pr#10071).
+waveshare_io_ch32v003:
+  - id: wave_io_hub
+    address: 0x24
+    i2c_id: bus_a
+
+output:
+  - platform: waveshare_io_ch32v003
+    waveshare_io_ch32v003_id: wave_io_hub
+    id: backlight_pwm
+    inverted: true
+    zero_means_zero: true
+
+light:
+  - platform: monochromatic
+    name: "Backlight"
+    id: display_backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 500ms
+
+# ---------------------------------------------------------------------------
+# Album art
+# ---------------------------------------------------------------------------
+
+globals:
+  # Version token of the image on screen ("idle", or "" = unknown / retry).
+  - id: shown_version
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+
+http_request:
+  timeout: 5s
+  verify_ssl: false  # plain http on the home network
+
+online_image:
+  - id: album_art
+    url: "${media_display}/image.jpg"
+    format: JPEG
+    type: RGB565
+    resize: 480x480
+    update_interval: never
+    on_download_finished:
+      - component.update: lcd_display
+      - light.turn_on:
+          id: display_backlight
+          brightness: 80%
+    on_error:
+      - logger.log: "Album art download failed, retrying on next poll"
+      - lambda: 'id(shown_version) = "";'
+
+script:
+  - id: show_art
+    mode: restart
+    parameters:
+      version: string
+    then:
+      # set_url downloads immediately (update: true is the default).
+      - online_image.set_url:
+          id: album_art
+          url: !lambda 'return "${media_display}/image.jpg?v=" + version;'
+  - id: go_idle
+    then:
+      - light.turn_off: display_backlight
+      - online_image.release: album_art
+      - component.update: lcd_display
+
+interval:
+  - interval: 2s
+    then:
+      - if:
+          condition: wifi.connected
+          then:
+            - http_request.get:
+                url: "${media_display}/state"
+                capture_response: true
+                max_response_buffer_size: 64
+                on_response:
+                  - lambda: |-
+                      if (response->status_code != 200) return;
+                      std::string v = body;
+                      while (!v.empty() && isspace((unsigned char) v.back())) v.pop_back();
+                      if (v.empty() || v == id(shown_version)) return;
+                      id(shown_version) = v;
+                      if (v == "idle") {
+                        id(go_idle).execute();
+                      } else {
+                        id(show_art).execute(v);
+                      }
+
+display:
+  - platform: mipi_rgb
+    model: WAVESHARE-4-480X480
+    id: lcd_display
+    pixel_mode: 18bit
+    reset_pin:
+      waveshare_io_ch32v003: wave_io_hub
+      number: 3
+    update_interval: never
+    auto_clear_enabled: true
+    lambda: |-
+      const std::string &v = id(shown_version);
+      if (!v.empty() && v != "idle") {
+        it.image(0, 0, id(album_art));
+      }

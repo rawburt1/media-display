@@ -332,6 +332,24 @@ class ConfigUiConfig(_OutputFilterMixin):
 
 
 @pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))
+class EspDisplayConfig(_OutputFilterMixin):
+    enabled: bool = False
+    # Panel resolution in pixels - the image is resized server-side to
+    # exactly this size (480x480 for the Waveshare ESP32-S3-Touch-LCD-4).
+    width: int = pydantic.Field(default=480, ge=16, le=2048)
+    height: int = pydantic.Field(default=480, ge=16, le=2048)
+    # "contain" shows the whole image with black bars when its shape differs
+    # from the panel; "cover" fills the panel and crops the overflow.
+    fit: str = "contain"
+    # JPEG quality 1-95. Lower = smaller, faster downloads on the device.
+    jpeg_quality: int = pydantic.Field(default=85, ge=1, le=95)
+    # Show idle wallpapers while nothing plays. Off by default: the device
+    # sees state "idle" and can switch its backlight off instead.
+    show_idle_images: bool = False
+    transforms: list = dataclasses.field(default_factory=list)
+
+
+@pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))
 class FeedConfig(_OutputFilterMixin):
     enabled: bool = False
     # Feed channel title shown in podcast/RSS apps.
@@ -450,6 +468,7 @@ class VideoOutputConfig(_OutputFilterMixin):
 # new output starts here.
 OUTPUT_CONFIG_TYPES: dict[str, type] = {
     "config": ConfigUiConfig,
+    "esp_display": EspDisplayConfig,
     "feed": FeedConfig,
     "folder": FolderConfig,
     "info": InfoConfig,

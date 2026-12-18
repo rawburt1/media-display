@@ -126,7 +126,7 @@ Polls Cast-compatible devices (Chromecasts, Google/Android TVs, smart speakers) 
 |---|---|---|---|---|---|
 | `enabled` | bool | `False` |  |  | Turn this on to start using it. |
 | `device_ips` | list | `[]` |  |  | One IP address per line. |
-| `ignore_apps` | list | `[]` |  |  | Cast app names to ignore (e.g. screensaver apps). Also list any Nest Hub used as an output here, to avoid it detecting its own cast image as "now playing". |
+| `ignore_apps` | list | `['Backdrop', 'Default Media Receiver']` |  |  | Cast app names to ignore (e.g. screensaver apps). Also list any Nest Hub used as an output here, to avoid it detecting its own cast image as "now playing". |
 
 ### Sources → Emby
 
@@ -381,6 +381,19 @@ This web page - lets you edit configuration and check status from a browser.
 | `enabled` | bool | `False` |  |  | Turn this on to start using it. |
 | `ui` | str | `'form'` |  |  | One of: form, dashboard. |
 
+### Outputs → ESP32 display
+
+Serves the current album art pre-sized for a small ESP32 screen (e.g. Waveshare ESP32-S3-Touch-LCD-4) running ESPHome.
+
+| Field | Type | Default | Required | Secret | Help |
+|---|---|---|---|---|---|
+| `enabled` | bool | `False` |  |  | Turn this on to start using it. |
+| `width` | int | `480` |  |  | Screen width in pixels. 480 for the Waveshare ESP32-S3-Touch-LCD-4. |
+| `height` | int | `480` |  |  | Screen height in pixels. 480 for the Waveshare ESP32-S3-Touch-LCD-4. |
+| `fit` | str | `'contain'` |  |  | "contain" shows the whole image with black bars if its shape differs from the screen; "cover" fills the screen and crops the edges. One of: contain, cover. |
+| `jpeg_quality` | int | `85` |  |  | JPEG quality from 1 to 95. Lower gives smaller files that load faster on the display. |
+| `show_idle_images` | bool | `False` |  |  | Show idle wallpapers while nothing plays. Leave off to let the display switch its backlight off instead. |
+
 ### Outputs → RSS/Atom feed
 
 Publishes now-playing info as an RSS/Atom feed for podcast/feed readers.
@@ -461,6 +474,20 @@ Sends the current artwork to a Divoom Pixoo LED matrix display.
 | `preserve_large_logos` | bool | `True` |  |  | Keep large titles/logos that remain legible at the final LED size instead of removing them. |
 | `text_removal_method` | str | `'inpaint'` |  |  | "inpaint" gives the best reconstruction; "soft_fill" needs no extra dependency; "crop_preference" nudges the crop to avoid text instead of editing pixels. One of: inpaint, soft_fill, crop_preference. |
 | `max_logo_area_percent` | float | `25.0` |  |  | A detected text region larger than this is treated as too big to be a normal logo and left alone. |
+| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen. Pixoo64 only. |
+| `idle_clock_phrase` | str | `'tjugo'` |  |  | "tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre". One of: tjugo, halv. |
+| `idle_clock_theme` | str | `'plain'` |  |  | "plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon. One of: plain, neon. |
+| `idle_clock_12h` | bool | `False` |  |  | Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem"). |
+| `idle_clock_header_case` | str | `'upper'` |  |  | How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är"). One of: upper, sentence. |
+| `idle_clock_time_case` | str | `'upper'` |  |  | How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre"). One of: upper, sentence. |
+| `playing_clock_alternate_seconds` | int | `0` |  |  | While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only. |
+| `music_display` | str | `'auto'` |  |  | What the Pixoo64 shows while music plays: the album art only, album art and word clock taking turns (Alternate seconds each, a minute if that is 0), or only the word clock. Auto follows the older alternate settings. One of: auto, artwork, alternate, clock. |
+| `movie_display` | str | `'auto'` |  |  | What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings. One of: auto, artwork, alternate, clock. |
+| `episode_display` | str | `'auto'` |  |  | What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings. One of: auto, artwork, alternate, clock. |
+| `clock_only` | bool | `False` |  |  | Show only the word clock, also while something is playing - no album art, posters or wallpapers. Pixoo64 only. |
+| `music_layout` | str | `'full'` |  |  | "full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock's letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Names too long to fit scroll across the top instead. Pixoo64 only. One of: full, split. |
+| `music_text_case` | str | `'upper'` |  |  | How the split music layout writes artist and title: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun"). One of: upper, written. |
+| `music_text_font` | str | `'clock'` |  |  | Which letters the split music layout uses for artist and title: the word clock's (with the theme's glow; the Pixoo's own text only scrolls names too long to fit) or always the Pixoo's own text (every character shown, still when it fits, scrolling when not). One of: clock, pixoo. |
 
 ### Outputs → Display Themes
 
@@ -508,6 +535,10 @@ A full-screen now-playing display in any browser, with image transitions.
 |---|---|---|---|---|---|
 | `enabled` | bool | `False` |  |  | Turn this on to start using it. |
 | `transition_exclude` | list | `[]` |  |  | One of: fade, slide-left, slide-right, slide-up, slide-down, zoom. |
+| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock full-screen while nothing is playing, instead of idle wallpapers. The clock is also always available at /ordklocka. |
+| `idle_clock_style` | str | `'words'` |  |  | "words" is the word clock grid (/ordklocka); "split_flap" is an old railway departure board whose flaps rattle to each word (/ordklocka/tavla); "matrix" has falling green code rain write the words (/ordklocka/matrix); "neon" is a flickering neon sign on a brick wall (/ordklocka/neon); "fridge_magnets" slides letter magnets into place on a fridge door (/ordklocka/magneter); "bus_sign" is an orange LED bus destination sign (/ordklocka/buss); "teletext" is a Text-TV page (/ordklocka/texttv); "letter_tiles" lays the words out as wooden letter tiles on a word game board (/ordklocka/brickor); "embroidery": cross-stitch embroidery in a hoop, stitched letter by letter (/ordklocka/broderi); "counter_drums": rolling letter drums like an old mechanical counter (/ordklocka/rakneverk); "balloons": letter balloons floating in the sky (/ordklocka/ballonger); "constellations": the words as constellations in a night sky (/ordklocka/stjarnor); "typographic": huge type showing only the current words, which glide to their new places when the time changes (/ordklocka/typografi); "terminal": green or amber text typed on an old computer terminal, with optional blinking cursor and CRT effect (/ordklocka/terminal); "e_paper": black text on white or warm grey paper, like an e-book reader (/ordklocka/epapper); "art": the words drift across the screen, change size and form new patterns, like living digital art (/ordklocka/konst); "narrative": natural language, e.g. "Klockan är snart halv fyra på eftermiddagen" or "Klockan är snart femton trettio" (/ordklocka/berattande); "swiss": Swiss graphic design: big black letters on white, one accent colour, placed asymmetrically in a strict grid (/ordklocka/schweiz); "zen": a single quiet phrase in the middle of an empty screen, with slow fades (/ordklocka/zen); "brutalist": huge letters, hard contrasts and words broken over several lines (/ordklocka/brutal); "nixie": glowing orange letters inside old nixie tubes, with glass reflections (/ordklocka/nixie); "led_matrix": words made of small LED dots on a railway station timetable sign (/ordklocka/ledmatris); "waves": words float across the screen like waves; the current ones rise out of the motion (/ordklocka/vagor); "word_cloud": all time words scattered as a word cloud; the current ones grow and light up (/ordklocka/ordmoln); "poetic": short poetic lines such as "Morgonen har just passerat nio" or "Midnatten närmar sig" (/ordklocka/poetisk); "day_line": a horizontal line for the whole day with the parts of the day marked (/ordklocka/dagslinje); "calendar": a tear-off calendar with weekday, date and time in words (/ordklocka/kalender); "circadian": the background slowly shifts from warm morning tones to deep night blue, with the parts of the day (/ordklocka/dygnsrytm); "pixel": classic 8-bit style with big pixel letters that bounce into place (/ordklocka/pixel); "chalkboard": written in chalk on a blackboard, wiped and rewritten when the time changes (/ordklocka/griffeltavla); "sand": letters pressed into fine sand; an invisible rake wipes the old words and draws the new ones (/ordklocka/sand); "roller_bands": words printed on vertical bands that roll up or down and stop at the right word, like an old mechanical information sign (/ordklocka/rullband); "newspaper": an old newspaper front page whose headline is the time, with date, weekday and part of the day below (/ordklocka/tidning); "screensaver": old screensaver styles: the words bounce around, rotate in 3D or fly through a star field (/ordklocka/skarmslackare); "perspective": the letters scattered in 3D space; a virtual camera moves to the one angle where they line up and become readable (/ordklocka/perspektiv); "calligraphy": an invisible calligrapher writes the time with elegant pen strokes, in a choice of styles (/ordklocka/kalligrafi); "variable_font": a variable font whose width, weight and slant keep changing; the letters stretch and shrink when the time changes (/ordklocka/variabel); "cut_outs": words put together from letters cut out of different newspapers, each with its own font, colour and size (/ordklocka/urklipp); "mechanical_flip": a mechanical flip clock in a ridged frame (/ordklocka/mekanisk). One of: words, split_flap, matrix, neon, fridge_magnets, bus_sign, teletext, letter_tiles, embroidery, counter_drums, balloons, constellations, typographic, terminal, e_paper, art, narrative, swiss, zen, brutalist, nixie, led_matrix, waves, word_cloud, poetic, day_line, calendar, circadian, pixel, chalkboard, sand, roller_bands, newspaper, screensaver, perspective, calligraphy, variable_font, cut_outs, mechanical_flip. |
+| `idle_clock_12h` | bool | `False` |  |  | Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem"). Each clock page also has a 12 h / 24 h toggle in its panel. |
+| `weather_entity` | str | `''` |  |  | No longer used: the weather word clock was removed. Kept so older configs still load; it can be left blank. |
 
 
 ### Content filters (every output type)

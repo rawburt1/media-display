@@ -57,6 +57,7 @@ SOURCE_CLASSES: dict[str, Union[str, type]] = {
 
 OUTPUT_CLASSES: dict[str, Union[str, type]] = {
     "config": "mediainfo.outputs.config_ui.ConfigUiOutput",
+    "esp_display": "mediainfo.outputs.esp_display.EspDisplayOutput",
     "feed": "mediainfo.outputs.feeds.FeedOutput",
     "folder": "mediainfo.outputs.folder.FolderOutput",
     "info": "mediainfo.outputs.info.InfoOutput",
@@ -181,6 +182,7 @@ IDLE_CLASSES: dict[str, Union[str, type]] = {
 # Config attributes to include per output type in the /health response.
 OUTPUT_DETAIL_FIELDS: dict = {
     "config": ["label"],
+    "esp_display": ["label", "width", "height"],
     "feed": ["label", "title"],
     "folder": ["label", "dir"],
     "info": ["label"],
