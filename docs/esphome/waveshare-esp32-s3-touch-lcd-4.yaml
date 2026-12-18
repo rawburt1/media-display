@@ -38,6 +38,7 @@ esphome:
   on_boot:
     priority: -100
     then:
+      - switch.turn_off: buzzer
       - light.turn_off: display_backlight
 
 esp32:
@@ -97,6 +98,17 @@ output:
     id: backlight_pwm
     inverted: true
     zero_means_zero: true
+
+# Onboard buzzer (expander pin 6). Left unconfigured, the expander can
+# leave it sounding after boot - hold it off.
+switch:
+  - platform: gpio
+    id: buzzer
+    name: "Buzzer"
+    restore_mode: ALWAYS_OFF
+    pin:
+      waveshare_io_ch32v003: wave_io_hub
+      number: 6
 
 light:
   - platform: monochromatic

@@ -567,3 +567,133 @@ def test_history_disambiguates_unlabeled_same_type_instances(tmp_path):
     orch._tick()
 
     assert sorted(store.list()[0]["displays"]) == ["pixoo #1", "pixoo #2"]
+
+
+# -- early source artwork (Output.early_artwork) --------------------------
+
+
+def _recording_enricher(events, add_image=False):
+    enricher = MagicMock()
+
+    def enrich(item):
+        events.append(("enrich", item.title))
+        if add_image:
+            item.images.append(Artwork(url="http://example.com/enriched.jpg"))
+
+    enricher.enrich.side_effect = enrich
+    return enricher
+
+
+def _early_output(events, config=None):
+    output = _output(config)
+    output.early_artwork = True
+
+    def update(np, artwork, path):
+        events.append(("update", artwork.url))
+
+    output.update.side_effect = update
+    return output
+
+
+def test_early_artwork_pushed_before_enrichment():
+    events = []
+    early = _early_output(events)
+    orch = _orchestrator(
+        [_Source("sonos", _music())], [early], enrichers=[_recording_enricher(events)]
+    )
+
+    orch._tick()
+
+    assert events[0] == ("update", "http://example.com/sonos-Song.jpg")
+    assert events[1] == ("enrich", "Song")
+    # The normal enriched update still follows.
+    assert events.count(("update", "http://example.com/sonos-Song.jpg")) == 2
+
+
+def test_early_artwork_snapshot_not_mutated_by_enrichment():
+    events = []
+    early = _early_output(events)
+    orch = _orchestrator(
+        [_Source("sonos", _music())],
+        [early],
+        enrichers=[_recording_enricher(events, add_image=True)],
+    )
+
+    orch._tick()
+
+    first_np = early.update.call_args_list[0].args[0]
+    assert [img.url for img in first_np.images] == ["http://example.com/sonos-Song.jpg"]
+
+
+def test_outputs_without_opt_in_get_no_early_push():
+    events = []
+    plain = _output()
+    plain.update.side_effect = lambda np, artwork, path: events.append(("update", artwork.url))
+    orch = _orchestrator(
+        [_Source("sonos", _music())], [plain], enrichers=[_recording_enricher(events)]
+    )
+
+    orch._tick()
+
+    assert events[0] == ("enrich", "Song")
+    assert plain.update.call_count == 1
+
+
+def test_no_early_push_for_same_item_on_later_ticks():
+    events = []
+    early = _early_output(events)
+    orch = _orchestrator(
+        [_Source("sonos", _music())], [early], enrichers=[_recording_enricher(events)]
+    )
+
+    orch._tick()
+    events.clear()
+    orch._tick()
+
+    # Same item, well within the rotation interval: neither an early push
+    # nor a re-enrichment.
+    assert events == []
+
+
+def test_no_early_push_to_filtered_output():
+    events = []
+    early = _early_output(events, _FilterConfig(allow_media_types=["movie"]))
+    orch = _orchestrator(
+        [_Source("sonos", _music())], [early], enrichers=[_recording_enricher(events)]
+    )
+
+    orch._tick()
+
+    assert early.update.call_count == 0
+
+
+def test_no_early_push_without_source_artwork():
+    events = []
+    early = _early_output(events)
+    item = NowPlaying(source="sonos", media_type="music", title="Song")
+    orch = _orchestrator([_Source("sonos", item)], [early], enrichers=[_recording_enricher(events)])
+
+    orch._tick()
+
+    assert events == [("enrich", "Song")]
+
+
+def test_early_artwork_fetch_failure_does_not_block_normal_update():
+    events = []
+    early = _early_output(events)
+    orch = _orchestrator(
+        [_Source("sonos", _music())], [early], enrichers=[_recording_enricher(events)]
+    )
+    calls = {"n": 0}
+
+    def get_path(artwork, tier="default"):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("speaker unreachable")
+        return MagicMock()
+
+    orch.cache.get_path.side_effect = get_path
+
+    orch._tick()
+
+    assert events == [("enrich", "Song"), ("update", "http://example.com/sonos-Song.jpg")]

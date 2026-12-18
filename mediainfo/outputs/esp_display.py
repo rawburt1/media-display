@@ -74,6 +74,9 @@ class EspDisplayOutput(Output):
     config_class = EspDisplayConfig
     # Only real album art for music - never a rotated artist photo.
     music_album_art_only = True
+    # Show the source's own cover (e.g. Sonos) right away, instead of
+    # waiting for enrichment - see Output.early_artwork.
+    early_artwork = True
 
     def __init__(self, config: EspDisplayConfig):
         self.config = config

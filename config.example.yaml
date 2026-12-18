@@ -501,6 +501,9 @@ outputs:
   #   /esp_display/image.jpg  the current image (404 while idle)
   #   /esp_display/api/state  JSON with title/artist/album
   #   /esp_display/           status page with a preview and these URLs
+  # On a track change the source's own cover (e.g. Sonos' album art) is shown
+  # right away, before artwork lookups finish; a better cover found by the
+  # lookups replaces it a few seconds later.
   # Ready-made ESPHome config for the Waveshare ESP32-S3-Touch-LCD-4:
   # docs/esphome/waveshare-esp32-s3-touch-lcd-4.yaml
   esp_display:

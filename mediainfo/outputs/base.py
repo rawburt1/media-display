@@ -44,6 +44,15 @@ class Output(ABC):
     # artist photos only ever get added for media_type == "music".
     music_album_art_only: bool = False
 
+    # Set to True (e.g. on EspDisplayOutput) to get the source's own artwork
+    # (e.g. Sonos' album art) pushed via update() as soon as a new item is
+    # polled, before enrichment runs - enrichment can take many seconds of
+    # external lookups. The normal enriched update() still follows, so an
+    # output opting in must handle being updated twice per item. Only for
+    # cheap outputs: an output that is slow to update would delay every
+    # other output by the same amount, twice per track.
+    early_artwork: bool = False
+
     # Set to True (e.g. on WebOutput) to include lyrics word-cloud images
     # (Artwork.is_wordcloud) in this output's rotation - False (the
     # default) skips them everywhere else, since a dense text overlay

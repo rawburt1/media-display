@@ -18,7 +18,7 @@ import logging
 import time
 from typing import Callable, Dict, List, Optional
 
-from mediainfo.cache import ImageCache
+from mediainfo.cache import CacheTier, ImageCache
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _ArtworkPipeline
@@ -74,6 +74,8 @@ class _RoutingEngine:
                         self._display_names(group)
                     )
 
+        self._show_early_artwork(routed_by_group)
+
         # `prepared` deduplicates enrichment when several groups pick the
         # same item this tick (see _ArtworkPipeline.prepare_item).
         prepared: Dict[tuple, NowPlaying] = {}
@@ -89,6 +91,66 @@ class _RoutingEngine:
         # group's outputs.
         self._show_idle()
         self._maybe_clear_stale_idle_state()
+
+    def _show_early_artwork(self, routed_by_group: List[Optional[NowPlaying]]) -> None:
+        """Push a genuinely new item's own source artwork (e.g. Sonos'
+        album art) to outputs that opted in via Output.early_artwork,
+        before enrichment - which can take many seconds of external
+        lookups - runs for it. The normal enriched update follows later
+        this same tick via _handle_new_item, unchanged.
+
+        Skipped when another group already has the item as its current
+        one (its enrichment is reused instantly, see prepare_item), and
+        for outputs whose content filter rejects the item.
+        """
+        for group, item in zip(self.groups, routed_by_group):
+            if item is None or not item.images:
+                continue
+            if any(
+                g.current is not None and g.current.identity == item.identity for g in self.groups
+            ):
+                continue
+            targets = [
+                index
+                for index in group.output_indices
+                if getattr(self.outputs[index], "early_artwork", False) is True
+                and passes_filter(item, getattr(self.outputs[index], "config", None))
+            ]
+            if not targets:
+                continue
+            artwork = next(
+                (img for img in item.images if not img.is_artist_photo and not img.is_wordcloud),
+                None,
+            )
+            if artwork is None:
+                continue
+            tier: CacheTier = "music" if item.media_type == "music" else "default"
+            try:
+                image_path = self.cache.get_path(artwork, tier=tier)
+            except Exception:
+                logger.exception("Failed to fetch early artwork %s", artwork.url)
+                continue
+            if image_path is None:
+                continue
+            logger.info(
+                "Early artwork: [%s] %s - %s to %d output(s) before enrichment",
+                item.source,
+                item.title,
+                item.subtitle,
+                len(targets),
+            )
+            for index in targets:
+                output = self.outputs[index]
+                try:
+                    path = self.cache.get_transformed_path(image_path, output.transform_pipeline)
+                except Exception:
+                    logger.exception("Failed to transform early artwork %s", artwork.url)
+                    continue
+                # Own copy with its own images list: enrichment mutates
+                # `item` (and its images list) in place right after this.
+                snapshot = copy.copy(item)
+                snapshot.images = list(item.images)
+                self._call_output(index, output.update, snapshot, artwork, path)
 
     def _display_names(self, group: _RouteGroup) -> List[str]:
         return [self._display_name(self.outputs[i], i) for i in group.output_indices]
