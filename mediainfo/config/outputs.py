@@ -173,7 +173,10 @@ class PixooConfig(_OutputFilterMixin):
     # (idle_clock_theme) across the top half, the album art shrunk into the
     # bottom left quarter and a round clock in the bottom right. Artist and
     # title too long for three lines scroll across the top instead (the
-    # Pixoo's own scrolling text, in the theme's colors). Pixoo64 only.
+    # Pixoo's own scrolling text, in the theme's colors). "banner" = the
+    # album art fills the screen, with artist and title on a dark banner
+    # across the top two lines (the Pixoo's own text, scrolling when too
+    # long). Pixoo64 only.
     music_layout: str = "full"
     # How the split layout writes artist and title: "upper" (default, all
     # capitals) or "written" (as the names are written, e.g. "Here Comes

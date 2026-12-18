@@ -56,8 +56,9 @@ _PIC_ID_LIMIT = 32
 
 # outputs.pixoo.music_layout: "full" = the album art fills the screen;
 # "split" = artist and title on top, the album art in the bottom left quarter,
-# a round clock in the bottom right.
-MUSIC_LAYOUTS = ("full", "split")
+# a round clock in the bottom right; "banner" = the album art fills the
+# screen, with artist and title scrolling on a dark banner across the top.
+MUSIC_LAYOUTS = ("full", "split", "banner")
 
 # outputs.pixoo.music_text_case: artist and title in "upper" case, or as
 # "written" (the names' own capitals).
@@ -92,6 +93,11 @@ Frame = tuple[Hashable, Image.Image, list[ScrollText]]
 _SCROLL_FONT = 2
 _SCROLL_SPEED = 60
 _SCROLL_ROWS = (2, 16)
+# music_layout "banner": the top rows behind the two lines of scrolling
+# text, darkened to this share of their brightness so the text stays
+# readable over any album art.
+_BANNER_HEIGHT = 29
+_BANNER_BRIGHTNESS = 0.25
 # 1 = left, 2 = centered - tried on a Pixoo64: centered text that is too
 # long still scrolls.
 _SCROLL_ALIGN = 2
@@ -180,9 +186,10 @@ class PixooOutput(Output):
                 MUSIC_LAYOUTS[0],
             )
             self._music_layout = MUSIC_LAYOUTS[0]
-        if self._music_layout == "split" and config.size < 64:
+        if self._music_layout != "full" and config.size < 64:
             logger.warning(
-                "outputs.pixoo music_layout split needs a 64x64 Pixoo (size %d) - ignoring it",
+                "outputs.pixoo music_layout %s needs a 64x64 Pixoo (size %d) - ignoring it",
+                self._music_layout,
                 config.size,
             )
             self._music_layout = MUSIC_LAYOUTS[0]
@@ -366,6 +373,12 @@ class PixooOutput(Output):
                 image, texts = self._split_music_frame(now_playing, image_path, at)
                 return at, image, texts
 
+        elif self._music_layout == "banner" and now_playing.media_type == "music":
+            banner, banner_texts = self._banner_music_frame(now_playing, image_path)
+
+            def art() -> Frame:
+                return None, banner, banner_texts
+
         else:
             image = self._led_image(image_path, self.config.size)
 
@@ -515,6 +528,28 @@ class PixooOutput(Output):
             analog=((quarter, quarter, quarter, quarter), at),
         )
         img.paste(self._led_image(image_path, quarter), (0, quarter))
+        return img, texts
+
+    def _banner_music_frame(
+        self, now_playing: NowPlaying, image_path: Path
+    ) -> tuple[Image.Image, list[ScrollText]]:
+        """music_layout "banner": the album art fills the screen, with the
+        top rows darkened into a banner that the artist (top line) and
+        title (second line) run across in the Pixoo's own text, in the
+        word clock theme's colors. Names too long for the width scroll."""
+        size = self.config.size
+        img = self._led_image(image_path, size).copy()
+        band = (0, 0, size, _BANNER_HEIGHT)
+        img.paste(img.crop(band).point(lambda v: int(v * _BANNER_BRIGHTNESS)), band)
+        artist = (now_playing.subtitle or now_playing.artist).strip()
+        title = now_playing.title.strip()
+        if self._music_text_case == "upper":
+            artist, title = artist.upper(), title.upper()
+        dim, main = word_clock.theme_colors(self._clock_theme)
+        if artist:
+            texts = [(artist, _SCROLL_ROWS[0], dim), (title, _SCROLL_ROWS[1], main)]
+        else:
+            texts = [(title, sum(_SCROLL_ROWS) // 2, main)]
         return img, texts
 
     def _fits_unscrolled(self, artist: str, title: str) -> bool:

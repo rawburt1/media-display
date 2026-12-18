@@ -570,7 +570,9 @@ outputs:
     #   | split (artist + title in the word clock's letters on top, album
     #   art bottom left, a round clock bottom right; names too long to fit
     #   scroll across the top using the Pixoo's own text)
-    # music_text_case: upper    # split layout's artist/title: upper (all
+    #   | banner (album art fills the screen; artist + title on a dark
+    #   banner across the top two lines, scrolling when too long)
+    # music_text_case: upper    # split/banner artist/title: upper (all
     #   capitals) | written (as the names are written: "Here Comes the Sun")
     # music_text_font: clock    # split layout's artist/title: clock (the word
     #   clock's letters; the Pixoo's own text only to scroll long names) |

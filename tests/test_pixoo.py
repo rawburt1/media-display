@@ -892,6 +892,73 @@ def test_music_layout_split_is_ignored_on_the_16x16_frame(tmp_path):
     assert output._music_layout == "full"
 
 
+# ---------------------------------------------------------------------------
+# music_layout: banner
+# ---------------------------------------------------------------------------
+
+
+def test_music_layout_banner_fills_the_screen_with_a_dark_banner_on_top(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg", color=(200, 100, 50))
+    output = PixooOutput(_config(music_layout="banner"), _cache(tmp_path))
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music("Ett litet ord", "Kent"), _artwork(), img_path)
+    frame = next(p for p in sent if p["Command"] == "Draw/SendHttpGif")
+    img = Image.frombytes("RGB", (64, 64), base64.b64decode(frame["PicData"]))
+    art = output._led_image(img_path, 64)
+    # The album art fills the screen below the banner...
+    assert img.crop((0, 29, 64, 64)).tobytes() == art.crop((0, 29, 64, 64)).tobytes()
+    # ...and shows darkened behind it.
+    r, g, b = img.getpixel((10, 10))
+    ar, ag, ab = art.getpixel((10, 10))
+    assert (r, g, b) == (int(ar * 0.25), int(ag * 0.25), int(ab * 0.25))
+    dim, main = word_clock.theme_colors("plain")
+    texts = [
+        (p["TextString"], p["y"], p["color"]) for p in sent if p["Command"] == "Draw/SendHttpText"
+    ]
+    hexed = ["#{:02X}{:02X}{:02X}".format(*c) for c in (dim, main)]
+    assert texts == [("KENT", 2, hexed[0]), ("ETT LITET ORD", 16, hexed[1])]
+
+
+def test_music_layout_banner_keeps_case_and_handles_a_missing_artist(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(
+        _config(music_layout="banner", music_text_case="written"), _cache(tmp_path)
+    )
+    _, texts = output._banner_music_frame(_music("Ett litet ord", "Kent"), img_path)
+    assert [t[0] for t in texts] == ["Kent", "Ett litet ord"]
+    _, texts = output._banner_music_frame(_music("Untitled", ""), img_path)
+    assert texts == [("Untitled", 9, word_clock.theme_colors("plain")[1])]
+
+
+def test_music_layout_banner_does_not_redraw_on_ticks(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="banner"), _cache(tmp_path))
+    output._now = _at(10, 0)
+    assert len(_sent_frames(output, lambda: output.update(_music(), _artwork(), img_path))) == 1
+    output._now = _at(10, 1)
+    assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_music_layout_banner_leaves_movies_full_screen(tmp_path):
+    from mediainfo.models import NowPlaying
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="banner"), _cache(tmp_path))
+    movie = NowPlaying(source="kodi", media_type="movie", title="Matrix")
+    frames = _sent_frames(output, lambda: output.update(movie, _artwork(), img_path))
+    assert frames == [output._led_image(img_path, 64).tobytes()]
+
+
+def test_music_layout_banner_is_ignored_on_the_16x16_frame(tmp_path):
+    output = PixooOutput(_config(music_layout="banner", size=16), _cache(tmp_path))
+    assert output._music_layout == "full"
+
+
 def test_unknown_music_layout_falls_back_to_full(tmp_path):
     output = PixooOutput(_config(music_layout="x"), _cache(tmp_path))
     assert output._music_layout == "full"
