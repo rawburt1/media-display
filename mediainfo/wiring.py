@@ -97,9 +97,11 @@ def instantiate_outputs(
             # be an unrelated, surprising restriction. See Output.
             # build_http_blueprint()'s docstring for the "Flask-based only"
             # contract this checks.
-            is_http_output = (
-                getattr(output_cls, "build_http_blueprint", None) is not Output.build_http_blueprint
-            )
+            # serves_http: an instance can opt out (the Pixoo only serves
+            # its animations when server_host is set).
+            is_http_output = getattr(
+                output_cls, "build_http_blueprint", None
+            ) is not Output.build_http_blueprint and getattr(output, "serves_http", True)
             if shared_server is not None and is_http_output:
                 url_prefix, blueprint_name = _compute_url_mount(
                     name, index, enabled_count, output_cls, getattr(output_config, "label", "")
@@ -345,7 +347,7 @@ def _collect_page_links(outputs: list) -> List[PageLink]:
     return [
         PageLink(name=output.name, url_prefix=output.url_prefix)
         for output in outputs
-        if output.url_prefix is not None and output.name != "nest_hub"
+        if output.url_prefix is not None and output.name not in ("nest_hub", "pixoo")
     ]
 
 

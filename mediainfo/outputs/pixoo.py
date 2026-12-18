@@ -10,6 +10,8 @@ import base64
 import datetime
 import functools
 import hashlib
+import io
+import threading
 import math
 import json
 import logging
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Hashable
 
 import requests
+from flask import Blueprint, Response
 from PIL import Image
 
 from mediainfo.cache import ImageCache
@@ -149,9 +152,16 @@ class PixooOutput(Output):
     # bio photo (Wikipedia, Last.fm) worth showing — only show album art.
     music_album_art_only = True
 
-    def __init__(self, config: PixooConfig, cache: ImageCache):
+    def __init__(self, config: PixooConfig, cache: ImageCache, http_port: int = 8090):
         self.config = config
         self.cache = cache
+        self.http_port = http_port
+        # Animations go to the Pixoo64 as a GIF it fetches from the shared
+        # HTTP server - only with server_host set (see _play_gif).
+        self.serves_http = bool(config.server_host) and config.size >= 64
+        self._url_prefix = ""
+        self._gifs: dict[str, bytes] = {}
+        self._gifs_lock = threading.Lock()
         self._url = f"http://{config.ip}/post"
         self.transform_pipeline = parse_pipeline(config.transforms)
         self._scheduler = ScheduledDisplay(
@@ -486,6 +496,9 @@ class PixooOutput(Output):
         frames, speed = image if isinstance(image, tuple) else ([image], 1000)
         if preview and self.config.preview_path:
             _save_preview(frames[0], Path(self.config.preview_path))
+        if len(frames) > 1 and self.serves_http:
+            self._play_gif(frames, speed, texts)
+            return
         try:
             # Back to the custom channel if the device left it - see
             # _CUSTOM_CHANNEL_INDEX for why this can't just be assumed.
@@ -536,6 +549,45 @@ class PixooOutput(Output):
             self._pic_id = None
             self._texts_active = True
             raise
+
+    def _play_gif(
+        self, frames: list[Image.Image], speed: int, texts: list[ScrollText] | None
+    ) -> None:
+        """Have the Pixoo fetch and loop an animation as one GIF from the
+        shared HTTP server (Device/PlayTFGif with a URL) - one request
+        instead of one per frame, so it can have many more frames. The
+        Pixoo's own texts can't go on top, so there must be none."""
+        assert not texts, "Pixoo texts can't be drawn over a fetched GIF"
+        data = _encode_gif(frames, speed)
+        token = hashlib.sha1(data).hexdigest()[:16]
+        with self._gifs_lock:
+            # Keep the previous one too, in case the Pixoo is slow to fetch.
+            self._gifs = {**dict(list(self._gifs.items())[-1:]), token: data}
+        url = f"http://{self.config.server_host}:{self.http_port}{self._url_prefix}/gif/{token}.gif"
+        try:
+            if self._texts_active:
+                self._post({"Command": "Draw/ClearHttpText"})
+            self._post({"Command": "Device/PlayTFGif", "FileType": 2, "FileName": url})
+        except Exception:
+            # Start over cleanly next time: a fresh PicID, texts cleared.
+            self._pic_id = None
+            self._texts_active = True
+            raise
+        self._texts_active = False
+
+    def build_http_blueprint(self, url_prefix: str, sock=None) -> Blueprint | None:
+        self._url_prefix = url_prefix
+        bp = Blueprint("pixoo", __name__)
+
+        @bp.get("/gif/<token>.gif")
+        def gif(token: str):
+            with self._gifs_lock:
+                data = self._gifs.get(token)
+            if data is None:
+                return "", 404
+            return Response(data, mimetype="image/gif", headers={"Cache-Control": "no-store"})
+
+        return bp
 
     def _led_image(self, image_path: Path, size: int) -> Image.Image:
         """The LED-prepared size x size derivative of image_path (cached)."""
@@ -641,7 +693,10 @@ class PixooOutput(Output):
             ),
         ]
         loops = [width + _CAPTION_SCROLL_GAP for _, width, *_ in lines if width > size]
-        count = min(_CAPTION_MAX_FRAMES, max(loops)) if loops else 1
+        # As a fetched GIF (server_host set) the longest line can move one
+        # pixel per frame; pushed frame by frame there's a frame limit.
+        max_frames = max(loops, default=1) if self.serves_http else _CAPTION_MAX_FRAMES
+        count = min(max_frames, max(loops)) if loops else 1
         frames = []
         for index in range(count):
             img = base.copy()
@@ -812,6 +867,29 @@ def _text_colors(cover: Image.Image) -> tuple[tuple[int, int, int], tuple[int, i
         return first, others[0]
     # Only one real color: the artist gets a dimmer shade of it.
     return first, (first[0] * 3 // 5, first[1] * 3 // 5, first[2] * 3 // 5)
+
+
+def _encode_gif(frames: list[Image.Image], speed: int) -> bytes:
+    """frames as a looping GIF, speed milliseconds each, with one palette
+    for all of them (LED frames have few colors, so it's exact)."""
+    width, height = frames[0].size
+    strip = Image.new("RGB", (width, height * len(frames)))
+    for index, frame in enumerate(frames):
+        strip.paste(frame, (0, index * height))
+    palette = strip.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    indexed = [palette.crop((0, i * height, width, (i + 1) * height)) for i in range(len(frames))]
+    out = io.BytesIO()
+    indexed[0].save(
+        out,
+        format="GIF",
+        save_all=True,
+        append_images=indexed[1:],
+        duration=speed,
+        loop=0,
+        optimize=False,
+        disposal=1,
+    )
+    return out.getvalue()
 
 
 def _save_preview(image: Image.Image, path: Path) -> None:

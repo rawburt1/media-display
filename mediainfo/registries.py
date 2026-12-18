@@ -100,7 +100,9 @@ OUTPUT_EXTRA_ARGS = {
     # Pixoo disk-caches its LED-prepared derivative via the shared
     # ImageCache (see mediainfo/led_image.py + ImageCache.get_derived_path)
     # instead of reprocessing the image on every update().
-    "pixoo": lambda config, config_path, cache: (cache,),
+    # Plus the shared server's port, for the URL the Pixoo64 fetches its
+    # animations from (see PixooOutput._play_gif()).
+    "pixoo": lambda config, config_path, cache: (cache, config.http.port),
     # Themes get the shared ImageCache the same way every other output
     # does - via on_new_item(now_playing, cache), not the constructor
     # (mirrors info/web's own image-path resolution: the orchestrator

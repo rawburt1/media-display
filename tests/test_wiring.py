@@ -999,3 +999,32 @@ def test_attach_services_calls_attach_on_every_output():
 
 def test_attach_services_handles_no_outputs():
     attach_services([], MagicMock())  # must not raise
+
+
+def test_instantiate_outputs_skips_instances_that_opt_out_of_http():
+    # An HTTP-capable output whose instance sets serves_http = False (the
+    # Pixoo without server_host) mounts nothing - so its 2nd+ instance
+    # needs no label either.
+    instances = []
+
+    def make(cfg, *args):
+        instance = MagicMock()
+        instance.serves_http = cfg.serves
+        instances.append(instance)
+        return instance
+
+    fake_cls = MagicMock(side_effect=make, root_mounted=False)
+    first = MagicMock(enabled=True, label="", serves=True)
+    second = MagicMock(enabled=True, label="", serves=False)
+    cfg = _minimal_config(outputs={"pixoo": [first, second]})
+    shared_server = MagicMock()
+
+    with (
+        patch("mediainfo.registries.OUTPUT_CLASSES", {"pixoo": fake_cls}),
+        patch("mediainfo.registries.OUTPUT_EXTRA_ARGS", {}),
+    ):
+        result = instantiate_outputs(cfg, Path("config.yaml"), MagicMock(), shared_server)
+
+    assert len(result) == 2
+    shared_server.register_blueprint.assert_called_once()
+    instances[1].build_http_blueprint.assert_not_called()

@@ -192,6 +192,12 @@ class PixooConfig(_OutputFilterMixin):
     # Pixoo's own text - every character, still when it fits, scrolling
     # when not; flat color, no neon glow, two lines).
     music_text_font: str = "clock"
+    # This machine's LAN address (Pixoo64). When set, animations (the
+    # caption layout's scrolling, the slides) are served as a GIF on the
+    # shared HTTP server (config.http) for the Pixoo to fetch itself -
+    # fast, so scrolling can move one pixel at a time. Empty: animations
+    # are pushed frame by frame, slower and with coarser scrolling steps.
+    server_host: str = ""
 
 
 @pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))

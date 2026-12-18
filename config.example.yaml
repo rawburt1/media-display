@@ -578,6 +578,10 @@ outputs:
     #   letters and title in white underneath, scrolling when too long)
     #   | slides (album art full screen 12 s, then artist + title full
     #   screen 4 s in colors from the album art; long names wrap)
+    # server_host: 192.168.1.10 # Pixoo64: this machine's LAN address - the
+    #   Pixoo then fetches animations (scrolling titles, slides) as one GIF
+    #   from the shared HTTP server: fast, and smooth scrolling. Empty =
+    #   animations are pushed frame by frame (slower, coarser scrolling)
     # music_text_case: upper    # split/banner artist/title: upper (all
     #   capitals) | written (as the names are written: "Here Comes the Sun")
     # music_text_font: clock    # split layout's artist/title: clock (the word

@@ -5,6 +5,7 @@ the pipeline itself, tested in test_led_image.py)."""
 from __future__ import annotations
 
 import base64
+import io
 import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -1092,6 +1093,91 @@ def test_music_layout_slides_wraps_long_names_on_the_text_slide(tmp_path):
 def test_music_layout_slides_is_ignored_on_the_16x16_frame(tmp_path):
     output = PixooOutput(_config(music_layout="slides", size=16), _cache(tmp_path))
     assert output._music_layout == "full"
+
+
+# ---------------------------------------------------------------------------
+# Animations fetched by the Pixoo as a GIF (server_host)
+# ---------------------------------------------------------------------------
+
+
+def test_animations_are_pushed_frame_by_frame_without_server_host(tmp_path):
+    output = PixooOutput(_config(music_layout="slides"), _cache(tmp_path))
+    assert output.serves_http is False
+    img_path = _save_image(tmp_path / "art.jpg")
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music("Urgent", "Foreigner"), _artwork(), img_path)
+    commands = [p["Command"] for p in sent]
+    assert commands.count("Draw/SendHttpGif") == 4
+    assert "Device/PlayTFGif" not in commands
+
+
+def _gif_output(tmp_path, **kwargs):
+    from flask import Flask
+
+    output = PixooOutput(
+        _config(server_host="192.168.1.40", **kwargs), _cache(tmp_path), http_port=8090
+    )
+    assert output.serves_http is True
+    app = Flask(__name__)
+    app.register_blueprint(output.build_http_blueprint("/pixoo"), url_prefix="/pixoo")
+    return output, app.test_client()
+
+
+def test_animations_are_fetched_by_the_pixoo_as_a_gif_with_server_host(tmp_path):
+    output, client = _gif_output(tmp_path, music_layout="slides")
+    img_path = _save_image(tmp_path / "art.jpg", color=(200, 100, 50))
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music("Urgent", "Foreigner"), _artwork(), img_path)
+    commands = [p["Command"] for p in sent]
+    assert "Draw/SendHttpGif" not in commands
+    play = next(p for p in sent if p["Command"] == "Device/PlayTFGif")
+    assert play["FileType"] == 2
+    prefix = "http://192.168.1.40:8090/pixoo/gif/"
+    assert play["FileName"].startswith(prefix) and play["FileName"].endswith(".gif")
+
+    response = client.get(play["FileName"][len("http://192.168.1.40:8090") :])
+    assert response.status_code == 200 and response.mimetype == "image/gif"
+    gif = Image.open(io.BytesIO(response.data))
+    # Identical art frames merge into one: 12 s of art, then 4 s of text.
+    durations = []
+    for index in range(gif.n_frames):
+        gif.seek(index)
+        durations.append(gif.info["duration"])
+    assert durations == [12000, 4000]
+    gif.seek(0)
+    assert gif.convert("RGB").tobytes() == output._led_image(img_path, 64).tobytes()
+    assert client.get("/pixoo/gif/unknown.gif").status_code == 404
+
+
+def test_caption_scrolls_one_pixel_per_frame_as_a_fetched_gif(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    output, _ = _gif_output(tmp_path, music_layout="caption")
+    img_path = _save_image(tmp_path / "art.jpg")
+    title = "Go Your Own Way (Remastered)"
+    frames, speed = output._caption_music_frame(_music(title, "Fleetwood Mac"), img_path)
+    loop = word_clock.text_width(word_clock.font_text(title)) + 16
+    assert len(frames) == loop > 40 and speed == 50
+    # The still pictures don't change: short names, one frame.
+    image = output._caption_music_frame(_music("Urgent", "Foreigner"), img_path)
+    assert isinstance(image, Image.Image)
+
+
+def test_a_still_picture_is_still_pushed_directly_with_server_host(tmp_path):
+    output, _ = _gif_output(tmp_path)
+    img_path = _save_image(tmp_path / "art.jpg")
+    sent, post = _device()
+    with patch.object(output, "_post", side_effect=post):
+        output.update(_music(), _artwork(), img_path)
+    commands = [p["Command"] for p in sent]
+    assert commands.count("Draw/SendHttpGif") == 1 and "Device/PlayTFGif" not in commands
+
+
+def test_server_host_is_ignored_on_the_16x16_frame(tmp_path):
+    output = PixooOutput(_config(server_host="192.168.1.40", size=16), _cache(tmp_path))
+    assert output.serves_http is False
 
 
 def test_unknown_music_layout_falls_back_to_full(tmp_path):
