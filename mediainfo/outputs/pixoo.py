@@ -22,7 +22,7 @@ from PIL import Image
 from mediainfo.cache import ImageCache
 from mediainfo.config import PixooConfig
 from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
-from mediainfo.imaging import word_clock
+from mediainfo.imaging import small_font, word_clock
 from mediainfo.imaging.led_image import prepare_led_image
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs.base import Output
@@ -57,8 +57,10 @@ _PIC_ID_LIMIT = 32
 # outputs.pixoo.music_layout: "full" = the album art fills the screen;
 # "split" = artist and title on top, the album art in the bottom left quarter,
 # a round clock in the bottom right; "banner" = the album art fills the
-# screen, with artist and title scrolling on a dark banner across the top.
-MUSIC_LAYOUTS = ("full", "split", "banner")
+# screen, with artist and title scrolling on a dark banner across the top;
+# "caption" = a 48x48 album art centered on black, the artist (small grey
+# letters) and title (white) underneath, scrolling when too long.
+MUSIC_LAYOUTS = ("full", "split", "banner", "caption")
 
 # outputs.pixoo.music_text_case: artist and title in "upper" case, or as
 # "written" (the names' own capitals).
@@ -85,8 +87,11 @@ _NOT_DRAWN = object()
 # Scrolling text drawn by the Pixoo itself (Draw/SendHttpText) on top of a
 # frame: (text, y, (r, g, b)).
 ScrollText = tuple[str, int, tuple[int, int, int]]
-# A playing item's frame: (redraw stamp, image, scrolling texts on top).
-Frame = tuple[Hashable, Image.Image, list[ScrollText]]
+# An animation drawn by this app: (frames, milliseconds per frame).
+Animation = tuple[list[Image.Image], int]
+# A playing item's frame: (redraw stamp, image or animation, scrolling
+# texts on top).
+Frame = tuple[Hashable, "Image.Image | Animation", list[ScrollText]]
 
 # Draw/SendHttpText settings, tried on a Pixoo64: font 2 fits two lines in
 # the top half of the split layout, at y 2 and 16.
@@ -98,6 +103,23 @@ _SCROLL_ROWS = (2, 16)
 # readable over any album art.
 _BANNER_HEIGHT = 29
 _BANNER_BRIGHTNESS = 0.25
+# music_layout "caption" (64x64): album art 48x48 at the top, centered;
+# the artist's 5-row letters 2 rows below it, the title's 7-row letters 2
+# rows below that, touching the bottom edge.
+_CAPTION_ART = 48
+_CAPTION_ARTIST_Y = 50
+_CAPTION_TITLE_Y = 57
+_CAPTION_ARTIST_COLOR = (150, 150, 150)
+_CAPTION_TITLE_COLOR = (255, 255, 255)
+# Text too wide for the screen scrolls as an animation that loops: the
+# text goes round once per loop, with this gap before it comes back.
+# The Pixoo takes at most ~60 frames per animation, and each one is a
+# separate request, so loops are kept to _CAPTION_MAX_FRAMES frames:
+# long names take bigger steps instead, at _CAPTION_SCROLL_SPEED pixels
+# per second.
+_CAPTION_SCROLL_GAP = 16
+_CAPTION_MAX_FRAMES = 40
+_CAPTION_SCROLL_SPEED = 20
 # 1 = left, 2 = centered - tried on a Pixoo64: centered text that is too
 # long still scrolls.
 _SCROLL_ALIGN = 2
@@ -373,6 +395,12 @@ class PixooOutput(Output):
                 image, texts = self._split_music_frame(now_playing, image_path, at)
                 return at, image, texts
 
+        elif self._music_layout == "caption" and now_playing.media_type == "music":
+            caption = self._caption_music_frame(now_playing, image_path)
+
+            def art() -> Frame:
+                return None, caption, []
+
         elif self._music_layout == "banner" and now_playing.media_type == "music":
             banner, banner_texts = self._banner_music_frame(now_playing, image_path)
 
@@ -424,13 +452,17 @@ class PixooOutput(Output):
         self._clock_drawn = None
 
     def _send_image(
-        self, image: Image.Image, preview: bool = True, texts: list[ScrollText] | None = None
+        self,
+        image: Image.Image | Animation,
+        preview: bool = True,
+        texts: list[ScrollText] | None = None,
     ) -> None:
-        """Push one size x size RGB frame to the display, with the Pixoo's
-        own scrolling texts on top (any earlier ones are cleared)."""
+        """Push one size x size RGB frame (or an animation of them) to the
+        display, with the Pixoo's own scrolling texts on top (any earlier
+        ones are cleared)."""
+        frames, speed = image if isinstance(image, tuple) else ([image], 1000)
         if preview and self.config.preview_path:
-            _save_preview(image, Path(self.config.preview_path))
-        pixel_data = base64.b64encode(image.tobytes()).decode("ascii")
+            _save_preview(frames[0], Path(self.config.preview_path))
         try:
             # Back to the custom channel if the device left it - see
             # _CUSTOM_CHANNEL_INDEX for why this can't just be assumed.
@@ -441,17 +473,20 @@ class PixooOutput(Output):
                 self._post({"Command": "Draw/ResetHttpGifId"})
                 self._pic_id = 0
             self._pic_id += 1
-            self._post(
-                {
-                    "Command": "Draw/SendHttpGif",
-                    "PicNum": 1,
-                    "PicWidth": self.config.size,
-                    "PicOffset": 0,
-                    "PicID": self._pic_id,
-                    "PicSpeed": 1000,
-                    "PicData": pixel_data,
-                }
-            )
+            # An animation is one request per frame, all with the same
+            # PicID, each saying which frame (PicOffset) it is.
+            for offset, frame in enumerate(frames):
+                self._post(
+                    {
+                        "Command": "Draw/SendHttpGif",
+                        "PicNum": len(frames),
+                        "PicWidth": self.config.size,
+                        "PicOffset": offset,
+                        "PicID": self._pic_id,
+                        "PicSpeed": speed,
+                        "PicData": base64.b64encode(frame.tobytes()).decode("ascii"),
+                    }
+                )
             if texts or self._texts_active:
                 self._post({"Command": "Draw/ClearHttpText"})
                 self._texts_active = False
@@ -551,6 +586,58 @@ class PixooOutput(Output):
         else:
             texts = [(title, sum(_SCROLL_ROWS) // 2, main)]
         return img, texts
+
+    def _caption_music_frame(
+        self, now_playing: NowPlaying, image_path: Path
+    ) -> Image.Image | Animation:
+        """music_layout "caption": the album art 48x48 at the top, centered
+        on black, with the artist in small grey letters and the title in
+        larger white ones underneath, both in capitals. A name too wide
+        for the screen scrolls: then this is an animation that loops."""
+        size = self.config.size
+        base = Image.new("RGB", (size, size))
+        base.paste(self._led_image(image_path, _CAPTION_ART), ((size - _CAPTION_ART) // 2, 0))
+        artist = small_font.normalize(now_playing.subtitle or now_playing.artist)
+        title = word_clock.font_text(now_playing.title)
+        # (text, width, top row, color, draw function); the 5x7 font's
+        # glyphs have two rows for marks above the letter.
+        lines = [
+            (
+                artist,
+                small_font.text_width(artist),
+                _CAPTION_ARTIST_Y,
+                _CAPTION_ARTIST_COLOR,
+                small_font.draw_text,
+            ),
+            (
+                title,
+                word_clock.text_width(title) if title else 0,
+                _CAPTION_TITLE_Y - 2,
+                _CAPTION_TITLE_COLOR,
+                word_clock.draw_text,
+            ),
+        ]
+        loops = [width + _CAPTION_SCROLL_GAP for _, width, *_ in lines if width > size]
+        count = min(_CAPTION_MAX_FRAMES, max(loops)) if loops else 1
+        frames = []
+        for index in range(count):
+            img = base.copy()
+            for text, width, y, color, draw in lines:
+                if not text:
+                    continue
+                if width <= size:
+                    draw(img, text, (size - width) // 2, y, color)
+                    continue
+                # Each scrolling line goes round exactly once per loop.
+                loop = width + _CAPTION_SCROLL_GAP
+                x = -round(index * loop / count)
+                draw(img, text, x, y, color)
+                draw(img, text, x + loop, y, color)
+            frames.append(img)
+        if count == 1:
+            return frames[0]
+        step = max(loops) / count
+        return frames, max(1, round(1000 * step / _CAPTION_SCROLL_SPEED))
 
     def _fits_unscrolled(self, artist: str, title: str) -> bool:
         """Whether artist and title fit the top half's three lines of the

@@ -176,7 +176,9 @@ class PixooConfig(_OutputFilterMixin):
     # Pixoo's own scrolling text, in the theme's colors). "banner" = the
     # album art fills the screen, with artist and title on a dark banner
     # across the top two lines (the Pixoo's own text, scrolling when too
-    # long). Pixoo64 only.
+    # long). "caption" = the album art 48x48, centered on black, with the
+    # artist (5-pixel grey capitals) and title (7-pixel white capitals)
+    # underneath; names too wide for the screen scroll. Pixoo64 only.
     music_layout: str = "full"
     # How the split layout writes artist and title: "upper" (default, all
     # capitals) or "written" (as the names are written, e.g. "Here Comes

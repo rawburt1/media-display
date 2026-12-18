@@ -170,6 +170,12 @@ def _draw_text(img: Image.Image, text: str, x: int, y: int, color: Tuple[int, in
                     pixels[px, py] = color
 
 
+def draw_text(img: Image.Image, text: str, x: int, y: int, color: Tuple[int, int, int]) -> None:
+    """Draw text in the 5x7 font. Each glyph is 9 rows: two for dots and
+    rings above the letter, so the letter itself starts at y + 2."""
+    _draw_text(img, text, x, y, color)
+
+
 def text_width(text: str) -> int:
     return len(text) * _ADVANCE - 1
 

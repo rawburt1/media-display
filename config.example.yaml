@@ -574,6 +574,8 @@ outputs:
     #   scroll across the top using the Pixoo's own text)
     #   | banner (album art fills the screen; artist + title on a dark
     #   banner across the top two lines, scrolling when too long)
+    #   | caption (48x48 album art centered on black, artist in small grey
+    #   letters and title in white underneath, scrolling when too long)
     # music_text_case: upper    # split/banner artist/title: upper (all
     #   capitals) | written (as the names are written: "Here Comes the Sun")
     # music_text_font: clock    # split layout's artist/title: clock (the word

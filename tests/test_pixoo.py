@@ -959,6 +959,75 @@ def test_music_layout_banner_is_ignored_on_the_16x16_frame(tmp_path):
     assert output._music_layout == "full"
 
 
+# ---------------------------------------------------------------------------
+# music_layout: caption
+# ---------------------------------------------------------------------------
+
+
+def test_music_layout_caption_centers_small_art_with_text_below(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg", color=(200, 100, 50))
+    output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
+    frames = _sent_frames(
+        output, lambda: output.update(_music("Urgent", "Foreigner"), _artwork(), img_path)
+    )
+    assert len(frames) == 1  # short names: a still picture
+    img = Image.frombytes("RGB", (64, 64), frames[0])
+    art = output._led_image(img_path, 48)
+    assert img.crop((8, 0, 56, 48)).tobytes() == art.tobytes()
+    # Black on either side of the art and between it and the text.
+    assert img.crop((0, 0, 8, 48)).getbbox() is None
+    assert img.crop((56, 0, 64, 48)).getbbox() is None
+    assert img.crop((0, 48, 64, 50)).getbbox() is None
+    # Artist: grey, 5 rows; title: white, 7 rows at the bottom.
+    artist = img.crop((0, 50, 64, 55))
+    title = img.crop((0, 57, 64, 64))
+    assert set(artist.getdata()) == {(0, 0, 0), (150, 150, 150)}
+    assert set(title.getdata()) == {(0, 0, 0), (255, 255, 255)}
+    assert artist.getbbox()[1] == 0 and artist.getbbox()[3] == 5
+    assert title.getbbox()[1] == 0 and title.getbbox()[3] == 7
+    assert img.crop((0, 55, 64, 57)).getbbox() is None  # no marks in URGENT
+
+
+def test_music_layout_caption_scrolls_long_names_as_a_looping_animation(tmp_path):
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
+    sent, post = _device()
+    song = _music("Go Your Own Way (Remastered)", "Fleetwood Mac")
+    with patch.object(output, "_post", side_effect=post):
+        output.update(song, _artwork(), img_path)
+    gifs = [p for p in sent if p["Command"] == "Draw/SendHttpGif"]
+    assert 1 < len(gifs) <= 40
+    assert [p["PicOffset"] for p in gifs] == list(range(len(gifs)))
+    assert {p["PicNum"] for p in gifs} == {len(gifs)}
+    assert len({p["PicID"] for p in gifs}) == 1
+    assert len({p["PicSpeed"] for p in gifs}) == 1 and gifs[0]["PicSpeed"] > 0
+    frames = [Image.frombytes("RGB", (64, 64), base64.b64decode(p["PicData"])) for p in gifs]
+    titles = {f.crop((0, 55, 64, 64)).tobytes() for f in frames}
+    assert len(titles) == len(frames)  # the title moves every frame
+    # The short artist stands still; the art never moves.
+    assert len({f.crop((0, 0, 64, 55)).tobytes() for f in frames}) == 1
+    assert "Draw/SendHttpText" not in [p["Command"] for p in sent]
+
+
+def test_music_layout_caption_draws_swedish_letters_and_handles_no_artist(tmp_path):
+    from mediainfo.imaging import small_font
+
+    img_path = _save_image(tmp_path / "art.jpg")
+    output = PixooOutput(_config(music_layout="caption"), _cache(tmp_path))
+    image = output._caption_music_frame(_music("Hej", "Åsa"), img_path)
+    assert isinstance(image, Image.Image)
+    assert image.crop((0, 49, 64, 50)).getbbox() is not None  # Å's ring above the artist
+    assert small_font.normalize("Beyoncé & Jay-Z!") == "BEYONCE & JAY-Z!"
+    image = output._caption_music_frame(_music("Untitled", ""), img_path)
+    assert isinstance(image, Image.Image)
+    assert image.crop((0, 48, 64, 55)).getbbox() is None
+
+
+def test_music_layout_caption_is_ignored_on_the_16x16_frame(tmp_path):
+    output = PixooOutput(_config(music_layout="caption", size=16), _cache(tmp_path))
+    assert output._music_layout == "full"
+
+
 def test_unknown_music_layout_falls_back_to_full(tmp_path):
     output = PixooOutput(_config(music_layout="x"), _cache(tmp_path))
     assert output._music_layout == "full"

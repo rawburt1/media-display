@@ -173,6 +173,7 @@ _CHOICE_BUTTON_FIELDS = {
     "idle_clock_time_case",
     "music_text_case",
     "music_text_font",
+    "music_layout",
 }
 
 # Friendly names for choice values, per field - shown on buttons instead of
@@ -192,6 +193,12 @@ _CHOICE_LABELS: Dict[str, Dict[str, str]] = {
     "idle_clock_time_case": _CLOCK_CASE_LABELS,
     "music_text_case": {"upper": "CAPITALS", "written": "As written"},
     "music_text_font": {"clock": "Word clock", "pixoo": "Pixoo"},
+    "music_layout": {
+        "full": "Full cover",
+        "split": "Cover + clock",
+        "banner": "Cover + banner",
+        "caption": "Cover + caption",
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -612,7 +619,7 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "saturation_boost": ["off", "low", "medium", "high"],
     "text_removal_method": ["inpaint", "soft_fill", "crop_preference"],
     "idle_clock_phrase": ["tjugo", "halv"],
-    "music_layout": ["full", "split", "banner"],
+    "music_layout": ["full", "split", "banner", "caption"],
     "idle_clock_header_case": ["upper", "sentence"],
     "idle_clock_time_case": ["upper", "sentence"],
     "music_text_case": ["upper", "written"],
@@ -723,13 +730,13 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
     "outputs.pixoo.idle_clock_header_case": 'How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är").',
     "outputs.pixoo.idle_clock_time_case": 'How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre").',
-    "outputs.pixoo.music_text_case": 'How the split and banner music layouts write artist and title: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun").',
+    "outputs.pixoo.music_text_case": 'How the split and banner music layouts write artist and title: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun"). The caption layout always uses capitals.',
     "outputs.pixoo.music_text_font": "Which letters the split music layout uses for artist and title: the word clock's (with the theme's glow; the Pixoo's own text only scrolls names too long to fit) or always the Pixoo's own text (every character shown, still when it fits, scrolling when not).",
     "outputs.pixoo.music_display": "What the Pixoo64 shows while music plays: the album art only, album art and word clock taking turns (Alternate seconds each, a minute if that is 0), or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.movie_display": "What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.episode_display": "What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.clock_only": "Show only the word clock, also while something is playing - no album art, posters or wallpapers. Pixoo64 only.",
-    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Names too long to fit scroll across the top instead. "banner" lets the album art fill the screen with the artist and title on a dark banner across the top two lines, scrolling when too long. Pixoo64 only.',
+    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Names too long to fit scroll across the top instead. "banner" lets the album art fill the screen with the artist and title on a dark banner across the top two lines, scrolling when too long. "caption" shows the album art smaller (48x48) and centered on black, with the artist in small grey letters and the song title in white underneath, scrolling when too long. Pixoo64 only.',
     "outputs.pixoo.idle_clock_theme": '"plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon.',
     "outputs.ulanzi.screen_off_hours": "Turn the display off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
     "outputs.mqtt.ha_discovery": "Automatically add a mediainfo device with now-playing sensors to Home Assistant.",
