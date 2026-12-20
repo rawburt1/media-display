@@ -21,9 +21,8 @@ get_now_playing() then still reports as idle, same as every other source
 mirroring the same auto-select pattern used by the LMS source for
 multi-player households.
 
-Runs its own background thread (a synchronous websocket-client
-WebSocketApp, not a second asyncio loop) that holds the connection and
-keeps every tracked entity's latest state in memory; get_now_playing()
+A background thread owns the websocket-client connection and stores
+the latest state of each tracked entity in memory. get_now_playing()
 only ever reads that cache - there's no network call on the polling path
 at all, unlike the old REST-per-poll version.
 """
@@ -74,38 +73,85 @@ class HomeAssistantSource(MediaSource):
         # reported since this connection was (re)established.
         self._entities: dict = {}
 
-        threading.Thread(target=self._run_forever, daemon=True).start()
+        self._stop = threading.Event()
+        self._auth_result = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._socket: Optional[websocket.WebSocket] = None
 
-    # -- background connection (all of this runs on its own thread) --------
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._stop.clear()
+        self._auth_result.clear()
+        thread = threading.Thread(target=self._run_forever, daemon=True, name="ha-source")
+        thread.start()
+        self._thread = thread
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            ws = self._socket
+        if ws is not None:
+            ws.abort()  # Interrupt recv. The worker owns close and reconnect.
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+        with self._lock:
+            self._entities.clear()
+
+    def test_connection(self) -> tuple[bool, str]:
+        try:
+            self.start()
+            self._auth_result.wait(5)
+            with self._lock:
+                connected = self._connected
+            if connected:
+                return True, "Connected to Home Assistant"
+            return False, "Could not connect - check host/credentials"
+        finally:
+            self.stop()
 
     def _run_forever(self) -> None:
-        while True:
+        while not self._stop.is_set():
             try:
-                app = websocket.WebSocketApp(
-                    self._ws_url,
-                    on_message=self._on_message,
-                    on_error=self._on_error,
-                    on_close=self._on_close,
-                )
-                app.run_forever(ping_interval=20)
+                # A per-connection timeout bounds both handshake and reads
+                # without changing websocket-client's process-wide defaults.
+                ws = websocket.create_connection(self._ws_url, timeout=5)
+                try:
+                    with self._lock:
+                        self._socket = ws
+                    next_ping = time.monotonic() + 20
+                    while not self._stop.is_set():
+                        if time.monotonic() >= next_ping:
+                            ws.ping()
+                            next_ping = time.monotonic() + 20
+                        try:
+                            message = ws.recv()
+                        except websocket.WebSocketTimeoutException:
+                            continue
+                        if not message:
+                            break
+                        self._on_message(ws, message)
+                finally:
+                    self._on_close(ws, None, None)
+                    with self._lock:
+                        self._socket = None
+                    ws.close(timeout=1)
             except Exception:
-                self.log_poll_error(logger, "Home Assistant source: WebSocket connection error")
-            with self._lock:
-                self._connected = False
-            time.sleep(_RECONNECT_DELAY_SECONDS)
+                if not self._stop.is_set():
+                    self.log_poll_error(logger, "Home Assistant source: WebSocket connection error")
+            self._auth_result.set()
+            self._stop.wait(_RECONNECT_DELAY_SECONDS)
 
     def _next_id(self) -> int:
         self._msg_id += 1
         return self._msg_id
 
-    def _on_error(self, ws: Any, error: Any) -> None:
-        logger.warning("Home Assistant source: WebSocket error: %s", error)
-
     def _on_close(self, ws: Any, code: Any, message: Any) -> None:
         with self._lock:
             self._connected = False
 
-    def _on_message(self, ws: Any, message: str) -> None:
+    def _on_message(self, ws: Any, message: str | bytes) -> None:
         try:
             data = json.loads(message)
         except ValueError:
@@ -125,12 +171,14 @@ class HomeAssistantSource(MediaSource):
             # back, not just "backed off long enough to retry".
             self.note_poll_recovered()
             self._subscribe(ws)
+            self._auth_result.set()
         elif msg_type == "auth_invalid":
             logger.error(
                 "Home Assistant source: authentication failed - check sources.homeassistant.token"
             )
             with self._lock:
                 self._auth_failed = True
+            self._auth_result.set()
         elif msg_type == "event":
             self._handle_event(data)
         elif msg_type == "result":

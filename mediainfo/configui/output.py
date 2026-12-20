@@ -469,22 +469,24 @@ class ConfigUiOutput(Output):
 
         @bp.get("/api/history")
         def history_json():
-            if self._history is None:
+            history = self._history
+            if history is None:
                 return jsonify({"enabled": False, "items": []})
             try:
                 limit = int(request.args.get("limit", 50))
             except ValueError:
                 limit = 50
-            return jsonify({"enabled": True, "items": self._history.list(limit)})
+            return jsonify({"enabled": True, "items": history.list(limit)})
 
         @bp.get("/api/history/image/<int:entry_id>")
         def history_image(entry_id: int):
             """Thumbnail for one History tab entry, resolved through the
             regular artwork cache by the entry's stored URL - same
             approach as the web output's own /history/image/<id>."""
-            if self._history is None or self._cache is None:
+            history = self._history
+            if history is None or self._cache is None:
                 return "", 404
-            entry = self._history.entry_artwork(entry_id)
+            entry = history.entry_artwork(entry_id)
             if entry is None:
                 return "", 404
             url, media_type = entry

@@ -21,6 +21,7 @@ import re
 import sqlite3
 import threading
 import time
+from concurrent.futures import Future
 import unicodedata
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
@@ -95,6 +96,8 @@ class MusicLibrary:
     def __init__(self, db_path: str, max_age_days: float = 30):
         self.max_age_seconds = max_age_days * 86400
         self._lock = threading.Lock()
+        self._lookups = 0
+        self._retired = False
         path = Path(db_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
@@ -126,9 +129,25 @@ class MusicLibrary:
             )
         self._conn.commit()
 
-    def close(self) -> None:
+    def track_lookup(self, future: Future) -> None:
+        """Register before the coordinator exits, even for abandoned lookups."""
         with self._lock:
-            self._conn.close()
+            self._lookups += 1
+        future.add_done_callback(self._lookup_finished)
+
+    def _lookup_finished(self, future: Future) -> None:
+        with self._lock:
+            self._lookups -= 1
+            if self._retired and not self._lookups:
+                self._conn.close()
+
+    def close(self) -> None:
+        # Called after joining the coordinator. A timed-out lookup can still
+        # be using the library, including one from a much earlier reload.
+        with self._lock:
+            self._retired = True
+            if not self._lookups:
+                self._conn.close()
 
     # -- canonical entities --------------------------------------------
 

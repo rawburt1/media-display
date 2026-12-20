@@ -641,13 +641,14 @@ class WebOutput(Output):
 
         @bp.get("/api/history")
         def history_json():
-            if self._history is None:
+            history = self._history
+            if history is None:
                 return jsonify({"enabled": False, "items": []})
             try:
                 limit = int(request.args.get("limit", 50))
             except ValueError:
                 limit = 50
-            return jsonify({"enabled": True, "items": self._history.list(limit)})
+            return jsonify({"enabled": True, "items": history.list(limit)})
 
         @bp.get("/history/image/<int:entry_id>")
         def history_image(entry_id: int):
@@ -655,9 +656,10 @@ class WebOutput(Output):
             regular artwork cache by the entry's stored URL - usually a
             plain cache hit, since the artwork was fetched when the item
             played."""
-            if self._history is None or self._cache is None:
+            history = self._history
+            if history is None or self._cache is None:
                 return "", 404
-            entry = self._history.entry_artwork(entry_id)
+            entry = history.entry_artwork(entry_id)
             if entry is None:
                 return "", 404
             url, media_type = entry

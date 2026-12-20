@@ -13,10 +13,15 @@ import logging
 import signal
 import sys
 import threading
+from contextlib import ExitStack
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+from mediainfo.app_services import AppServices
+from mediainfo.stores.history import PlaybackHistory
+from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
+from mediainfo.stores.poster_store import PosterStore
 from mediainfo.cache import ImageCache
 from mediainfo.config import Config, LoggingConfig
 from mediainfo.config_backup import backup_config_file, list_backups, restore_backup
@@ -26,7 +31,7 @@ from mediainfo.stores.musiclibrary import MusicLibrary
 from mediainfo.orchestrator import Orchestrator
 from mediainfo.outputs.http_server import SharedHttpServer
 from mediainfo.reload_plan import ReloadPlan, compute_reload_plan
-from mediainfo.validation import validate_config
+from mediainfo.validation import validate_config, validate_reload
 from mediainfo.wiring import (
     attach_services,
     build_app_services,
@@ -108,74 +113,32 @@ def main() -> None:
     signal.signal(signal.SIGINT, stop_handler)
 
     config_mtime = _file_mtime(config_path)
-    library = MusicLibrary(config.library.db_path, max_age_days=config.library.max_age_days)
-    overrides = build_artwork_overrides(config)
-    poster_store = build_poster_store(config)
-    history = build_history(config)
-    state = _start_and_wire(config, outputs, cache, library, overrides, poster_store, history)
-
+    current = None
     try:
-        # Main loop: sleep until a stop signal or a config-file change.
-        # stop_event.wait(timeout) returns True as soon as the event is set.
+        current = _apply_config(config, outputs, cache=cache)
         while not stop_event.wait(timeout=_CONFIG_POLL_INTERVAL):
             mtime = _file_mtime(config_path)
             if mtime is None or mtime == config_mtime:
                 continue
-
             config_mtime = mtime
-            logger.info("Config file changed; reloading ...")
             try:
-                new_config = Config.load(config_path)
+                new_config = Config.load(config_path, strict_reload=True)
+                current = _apply_config(new_config, outputs, previous=current)
+            except _RollbackFailed:
+                logger.critical("Could not restore the previous runtime", exc_info=True)
+                raise
             except Exception:
                 logger.exception("Config reload failed; keeping current configuration")
                 continue
-
-            _warn_output_changes(config, new_config)
-            validate_config(new_config)
-            # N7 (see docs/architecture-usability-review-2026-07.md): only
-            # rebuild the subsystems the plan says actually depend on
-            # something that changed - see mediainfo/reload_plan.py. A
-            # reload that only touched e.g. history.max_entries no longer
-            # reconnects every source or restarts the poll loop.
-            plan = compute_reload_plan(config, new_config)
-            config = new_config
-
-            if plan.cache_dirty:
-                cache = _build_cache(config)
-            if plan.library_dirty:
-                library.close()
-                library = MusicLibrary(
-                    config.library.db_path, max_age_days=config.library.max_age_days
-                )
-            if plan.overrides_dirty:
-                overrides = build_artwork_overrides(config)
-            if plan.posters_dirty:
-                poster_store = build_poster_store(config)
-            if plan.history_dirty:
-                if history is not None:
-                    history.close()
-                history = build_history(config)
-            state = _start_and_wire(
-                config,
-                outputs,
-                cache,
-                library,
-                overrides,
-                poster_store,
-                history,
-                previous=state,
-                plan=plan,
-            )
             logger.info("Config reloaded successfully")
     finally:
         logger.info("Shutting down ...")
-        state.orch.stop()
-        state.orch.join()
+        if current is not None:
+            current.stop()
         _shutdown_outputs(outputs)
         shared_server.stop()
-        library.close()
-        if history is not None:
-            history.close()
+        if current is not None:
+            current.close_stores()
         logger.info("Shutdown complete")
 
 
@@ -210,19 +173,116 @@ def _build_cache(config: Config) -> ImageCache:
     )
 
 
+class _RollbackFailed(RuntimeError):
+    """Neither configuration could acquire its resources. Do not report success."""
+
+
+def _stop_sources(sources: list) -> None:
+    for source in reversed(sources):
+        try:
+            stop = getattr(source, "stop", None)
+            if stop is not None:
+                stop()
+        except Exception:
+            logger.exception("Could not stop source %s", source.name)
+
+
 @dataclasses.dataclass
 class _Subsystems:
-    """Everything _start_and_wire() built (or reused) on the most recent
-    boot/reload - carried forward as `previous` into the next reload so
-    compute_reload_plan()'s ReloadPlan can be honored: whatever it says
-    isn't dirty gets handed straight back out instead of rebuilt."""
-
     orch: Orchestrator
     sources: list
     enrichers: list
     text_enrichers: list
     idle_source: object
     mediadata_store: Optional[MediaDataStore]
+    config: Optional[Config] = None
+    # Python threads cannot be started twice. Rollback reuses the old
+    # collaborators but constructs a fresh poller and service callbacks.
+    prepare: Optional[Callable[[], tuple[Orchestrator, AppServices]]] = None
+
+
+@dataclasses.dataclass
+class _Runtime:
+    config: Config
+    state: _Subsystems
+    cache: ImageCache
+    library: MusicLibrary
+    overrides: Optional[ArtworkOverrideStore]
+    posters: Optional[PosterStore]
+    history: Optional[PlaybackHistory]
+
+    def stop(self) -> None:
+        self.state.orch.stop()
+        self.state.orch.join()
+        _stop_sources(self.state.sources)
+
+    def close_stores(self, successor: Optional[_Runtime] = None) -> None:
+        for name in ("library", "history"):
+            store = getattr(self, name)
+            if store is not None and (successor is None or store is not getattr(successor, name)):
+                try:
+                    store.close()
+                except Exception:
+                    logger.exception("Could not retire %s", name)
+
+
+def _apply_config(
+    config: Config,
+    outputs: list,
+    *,
+    previous: Optional[_Runtime] = None,
+    cache: Optional[ImageCache] = None,
+) -> _Runtime:
+    """Stage private resources, activate, then retire only the replaced stores."""
+    plan = None
+    if previous is not None:
+        validate_config(config)
+        validate_reload(previous.config, config)
+        _warn_output_changes(previous.config, config)
+        plan = compute_reload_plan(previous.config, config)
+
+    with ExitStack() as pending:
+        if previous and plan and not plan.cache_dirty:
+            cache = previous.cache
+        elif cache is None:
+            cache = _build_cache(config)
+        if previous and plan and not plan.library_dirty:
+            library = previous.library
+        else:
+            library = MusicLibrary(config.library.db_path, max_age_days=config.library.max_age_days)
+            pending.callback(library.close)
+        if previous and plan and not plan.history_dirty:
+            history = previous.history
+        else:
+            history = build_history(config)
+            if history is not None:
+                pending.callback(history.close)
+        overrides = (
+            previous.overrides
+            if previous and plan and not plan.overrides_dirty
+            else build_artwork_overrides(config)
+        )
+        posters = (
+            previous.posters
+            if previous and plan and not plan.posters_dirty
+            else build_poster_store(config)
+        )
+        state = _start_and_wire(
+            config,
+            outputs,
+            cache,
+            library,
+            overrides,
+            posters,
+            history,
+            previous=previous.state if previous else None,
+            plan=plan,
+        )
+        current = _Runtime(config, state, cache, library, overrides, posters, history)
+        pending.pop_all()
+    if previous:
+        previous.close_stores(current)
+    return current
 
 
 def _start_and_wire(
@@ -260,7 +320,13 @@ def _start_and_wire(
     if previous is not None and plan is not None and not plan.sources_dirty:
         sources = previous.sources
     else:
-        sources = build_sources(config)
+        reusable = {}
+        if previous and previous.config:
+            for source in previous.sources:
+                name = source.name
+                if previous.config.sources.get(name) == config.sources.get(name):
+                    reusable[name] = source
+        sources = build_sources(config, reuse=reusable)
 
     if previous is not None and plan is not None and not plan.enrichers_dirty:
         enrichers = previous.enrichers
@@ -277,12 +343,7 @@ def _start_and_wire(
     else:
         idle_source = build_idle_source(config, library)
 
-    if previous is not None and plan is not None and not plan.orchestrator_dirty:
-        orch = previous.orch
-    else:
-        if previous is not None:
-            previous.orch.stop()
-            previous.orch.join()
+    def prepare() -> tuple[Orchestrator, AppServices]:
         orch = start_orchestrator(
             config,
             outputs,
@@ -296,17 +357,61 @@ def _start_and_wire(
             enrichers=enrichers,
             text_enrichers=text_enrichers,
             idle_source=idle_source,
+            start=False,
         )
+        services = build_app_services(
+            orch, config, outputs, history, overrides, mediadata_store, cache
+        )
+        return orch, services
 
-    services = build_app_services(orch, config, outputs, history, overrides, mediadata_store, cache)
-    attach_services(outputs, services)
+    if previous and plan and not plan.orchestrator_dirty:
+        services = build_app_services(
+            previous.orch, config, outputs, history, overrides, mediadata_store, cache
+        )
+        attach_services(outputs, services)
+        return dataclasses.replace(previous, config=config, prepare=prepare)
+
+    # Nothing has bound a port or stopped a live source during preparation.
+    orch, services = prepare()
+    old = previous.sources if previous else []
+    incoming = [s for s in sources if not any(s is other for other in old)]
+    outgoing = [s for s in old if not any(s is other for other in sources)]
+    if previous:
+        previous.orch.stop()
+        previous.orch.join()
+        _stop_sources(outgoing)
+
+    def activate(target: Orchestrator, bindings: AppServices, new_sources: list) -> None:
+        started = []
+        try:
+            for source in new_sources:
+                started.append(source)
+                start = getattr(source, "start", None)
+                if start is not None:
+                    start()
+            if previous and previous.orch.get_hitster_safe():
+                target.set_hitster_safe(True)
+            attach_services(outputs, bindings)
+            target.start(manage_sources=False)
+        except Exception:
+            # start() owns cleanup of any partially started poll/output threads.
+            _stop_sources(started)
+            raise
+
+    try:
+        activate(orch, services, incoming)
+    except Exception:
+        if previous and previous.prepare:
+            try:
+                restored, bindings = previous.prepare()
+                activate(restored, bindings, outgoing)
+                previous.orch = restored
+            except Exception as exc:
+                raise _RollbackFailed("Failed to reactivate previous configuration") from exc
+        raise
+
     return _Subsystems(
-        orch=orch,
-        sources=sources,
-        enrichers=enrichers,
-        text_enrichers=text_enrichers,
-        idle_source=idle_source,
-        mediadata_store=mediadata_store,
+        orch, sources, enrichers, text_enrichers, idle_source, mediadata_store, config, prepare
     )
 
 
@@ -325,9 +430,9 @@ def _warn_output_changes(old: Config, new: Config) -> None:
     matching a changed config entry back to the right (possibly
     multi-instance) existing output object isn't solved yet.
     """
-    if old.outputs != new.outputs:
+    if old.outputs != new.outputs or old.http != new.http or old.auth != new.auth:
         logger.warning(
-            "Output configuration changed — restart the service for output changes to take effect"
+            "Output, HTTP or authentication settings changed — restart the service to apply them"
         )
 
 
