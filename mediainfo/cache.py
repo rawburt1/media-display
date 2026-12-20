@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import tempfile
+import threading
+from concurrent.futures import Future
 import time
 from pathlib import Path
 from typing import Callable, Dict, Literal, Optional, Union
@@ -143,6 +145,10 @@ class ImageCache:
         # paths against the app module's directory, not the cwd, so a
         # relative cache dir would point at the wrong location when serving
         # images.
+        self._fetch_lock = threading.Lock()
+        self._fetches: dict[tuple, Future[Optional[Path]]] = {}
+        # Direct display requests share the same limit as background prefetch.
+        self._slots = threading.BoundedSemaphore(4)
         self.cache_dir = Path(cache_dir).resolve()
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         # Idle wallpapers (Unsplash, Last.fm scrobble history, etc.) live in
@@ -205,6 +211,34 @@ class ImageCache:
 
         if cached_only:
             return None
+        # Share both successes and errors. A later call can retry a miss.
+        token = (tier, key)
+        with self._fetch_lock:
+            future = self._fetches.get(token)
+            if future is None:
+                future = Future()
+                self._fetches[token] = future
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            return future.result()
+        try:
+            with self._slots:
+                # The previous owner may have finished between lookup and lock.
+                result = self._find_existing(key, base_dir) or self._download(
+                    artwork, base_dir, key
+                )
+            future.set_result(result)
+            return result
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self._fetch_lock:
+                del self._fetches[token]
+
+    def _download(self, artwork: Artwork, base_dir: Path, key: str) -> Optional[Path]:
         headers = {**_HEADERS, **artwork.headers} if artwork.headers else _HEADERS
         response = requests.get(
             artwork.url.partition("#")[0], timeout=10, auth=artwork.auth, headers=headers

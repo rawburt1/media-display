@@ -18,6 +18,8 @@ import copy
 import logging
 import threading
 import time
+from functools import partial
+from queue import SimpleQueue
 from typing import List, Optional
 
 from mediainfo.alerting import AlertManager
@@ -36,6 +38,7 @@ from mediainfo.orchestrator_polling import _SourcePoller
 from mediainfo.orchestrator_routing import _RoutingEngine
 from mediainfo.orchestrator_state import _RouteGroup, _strip_parenthetical
 from mediainfo.outputs.base import Output
+from mediainfo.playback_workers import EnrichmentJobs, OutputWorker, Delivery
 from mediainfo.stores.poster_store import PosterStore
 from mediainfo.sources.base import MediaSource
 
@@ -91,6 +94,7 @@ class Orchestrator:
         history: Optional[PlaybackHistory] = None,
         text_enrichers: Optional[List[TextEnricher]] = None,
         enrichment_deadline_seconds: float = _DEFAULT_ENRICHMENT_DEADLINE_SECONDS,
+        enrichment_budget_seconds: float = 45,
     ):
         self.sources = sources
         self.enrichers = enrichers
@@ -130,6 +134,11 @@ class Orchestrator:
         # orchestrator's-own-thread reasoning as refresh-artwork above.
         self._rotate_now_requested = threading.Event()
         self._stop_event = threading.Event()
+        self._wake = threading.Event()
+        self._jobs: Optional[EnrichmentJobs] = None
+        self._workers: dict[int, OutputWorker] = {}
+        self._delivered: SimpleQueue[Delivery] = SimpleQueue()
+        self._retry_delay: dict[int, float] = {}
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._watchdog_thread = threading.Thread(target=self._supervise, daemon=True)
         # How stale seconds_since_last_tick must get before the watchdog
@@ -158,6 +167,7 @@ class Orchestrator:
             overrides=overrides,
             text_enrichers=text_enrichers,
             enrichment_deadline_seconds=enrichment_deadline_seconds,
+            enrichment_budget_seconds=enrichment_budget_seconds,
         )
         self._idle = _IdleBatchManager(
             outputs=self.outputs,
@@ -217,34 +227,78 @@ class Orchestrator:
         self._rotate_now_requested.set()
 
     def start(self) -> None:
+        self._jobs = EnrichmentJobs(self._artwork, self._wake)
+        self._artwork.background = self._jobs.submit
+        self._workers = {
+            i: OutputWorker(i, self._delivered, self._wake) for i in range(len(self.outputs))
+        }
+        self._artwork.is_current = self._idle.is_current = lambda i: self._workers[i].current()
+        self._artwork.music_hidden = self.get_hitster_safe
         self._thread.start()
         self._watchdog_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._wake.set()
+        for worker in self._workers.values():
+            worker.stop()
 
     def join(self) -> None:
         self._thread.join()
         self._watchdog_thread.join()
+        if self._jobs is not None:
+            self._jobs.close()
+        for worker in self._workers.values():
+            worker.thread.join()
 
     def _run(self) -> None:
+        next_poll = 0.0
         while not self._stop_event.is_set():
+            self._wake.clear()
             try:
-                self._tick()
-                wait = self._next_wait_seconds()
+                # A completion wakes the owner without polling the sources
+                # again or resetting the poll interval.
+                self._collect_deliveries()
+                if time.monotonic() >= next_poll:
+                    self._tick()
+                    self._flush()
+                    self._health.record_tick(time.monotonic())
+                    next_poll = time.monotonic() + self._next_wait_seconds()
+                self._publish_ready()
+                if self._retries:
+                    next_poll = min(next_poll, min(r.next_attempt for r in self._retries.values()))
             except Exception:
-                # A failed poll may leave a retry deadline in the past.
-                # Avoid spinning until the source recovers.
-                wait = self.poll_interval_seconds
+                # Do not let a partial batch from this poll leak into the next.
+                for worker in self._workers.values():
+                    worker.staged.clear()
+                    worker.schedule = None
                 logger.exception("Unexpected error in orchestrator loop")
-            # Recorded after _tick() returns (successfully or via the
-            # except above) rather than before it runs, so staleness
-            # genuinely means "one full iteration hasn't completed in this
-            # long" - if _tick() itself hangs (e.g. a device call with no
-            # timeout), this line is simply never reached again, which is
-            # exactly the condition _supervise() needs to detect.
-            self._health.record_tick(time.monotonic())
-            self._stop_event.wait(wait)
+                self._health.record_tick(time.monotonic())
+                next_poll = time.monotonic() + self.poll_interval_seconds
+            if not self._stop_event.is_set():
+                self._wake.wait(max(0, next_poll - time.monotonic()))
+
+    def _flush(self) -> None:
+        for worker in self._workers.values():
+            worker.flush()
+
+    def _collect_deliveries(self) -> None:
+        while not self._delivered.empty():
+            result = self._delivered.get()
+            if self._workers[result.index].revision == result.revision:
+                self._record_delivery(result.index, result.error)
+
+    def _publish_ready(self) -> None:
+        if self._jobs is None or self._stop_event.is_set():
+            return
+        active = [g.current for g in self._groups if g.current is not None]
+        for source, result in self._jobs.collect(active):
+            if source.media_type == "music" and self.get_hitster_safe():
+                continue
+            self._router.publish(source, result)
+            if self._history is not None:
+                self._history.update_metadata(result)
+        self._flush()
 
     def _next_wait_seconds(self) -> float:
         """Wake for the next poll, end of stop grace, or device retry."""
@@ -310,9 +364,14 @@ class Orchestrator:
             if index in self._retries:
                 tick = getattr(output, "on_backoff_tick", tick)
             if tick is not None:
-                self._safe_call(tick)
+                if index in self._workers:
+                    self._workers[index].schedule = tick
+                else:
+                    self._safe_call(tick)
 
         results = self._poll_sources()
+        if self._jobs is not None:
+            results = copy.deepcopy(results)
         # Stripped here, once per poll result, rather than per group - so
         # groups sharing an item never double-process it.
         for item in results:
@@ -364,8 +423,14 @@ class Orchestrator:
         output.on_new_item() (the item itself hasn't changed, just its
         artwork), matching how _maybe_rotate's periodic re-push works.
         """
+        refreshed: set[tuple] = set()
         for group in self._groups:
             if group.current is None:
+                continue
+            if self._jobs is not None:
+                if group.current.identity not in refreshed:
+                    self._jobs.submit(group.current, force=True)
+                    refreshed.add(group.current.identity)
                 continue
             self._artwork.enrich_item(group.current)
             if not group.current.images:
@@ -438,19 +503,31 @@ class Orchestrator:
         pending = self._retries.get(index)
         if pending is not None and time.monotonic() < pending.next_attempt:
             return
+        if index in self._workers:
+            self._retries.pop(index, None)
+            self._workers[index].staged.append(partial(func, *args))
+            return
         try:
             func(*args)
         except Exception as exc:
             logger.exception("Output error in %s", func)
-            now = time.monotonic()
-            self._health.record_output_error(index, str(exc), now)
-            if getattr(self.outputs[index], "retry_delivery", False) is True:
-                previous = pending.delay if pending else 0
-                delay = next((d for d in _OUTPUT_DELAYS if d > previous), _OUTPUT_DELAYS[-1])
-                self._retries[index] = _BackoffState(delay, now + delay)
+            self._record_delivery(index, str(exc))
         else:
+            self._record_delivery(index, None)
+
+    def _record_delivery(self, index: int, error: Optional[str]) -> None:
+        if error is None:
             self._retries.pop(index, None)
+            self._retry_delay.pop(index, None)
             self._health.record_output_success(index)
+            return
+        now = time.monotonic()
+        self._health.record_output_error(index, error, now)
+        if getattr(self.outputs[index], "retry_delivery", False) is True:
+            previous = self._retry_delay.get(index, 0)
+            delay = next((d for d in _OUTPUT_DELAYS if d > previous), _OUTPUT_DELAYS[-1])
+            self._retry_delay[index] = delay
+            self._retries[index] = _BackoffState(delay, now + delay)
 
     @staticmethod
     def _safe_call(func, *args) -> None:

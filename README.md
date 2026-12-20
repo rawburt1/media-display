@@ -91,8 +91,28 @@ current cover is cached separately for each observed play.
 Pixoo, Ulanzi and MQTT retry failed playback deliveries after 2, 5, 10 and
 then 30 seconds, using the latest routed state. Each destination has its own
 retry timer. A successful delivery resets that timer. The poll loop can wake
-early for a retry, but slow source or device calls can still delay it.
-MQTT success means that the local client accepted the publish request.
+early for a retry. Source polling and idle wallpaper discovery are still
+synchronous. MQTT success means the local client accepted the publish request.
+
+### Background artwork and metadata
+
+Each output runs on its own thread. The first display update uses the
+source's metadata and art, with Pixoo and ESP preferring the first cover.
+A slow device can finish its current call and then picks up the latest
+waiting display state. It does not replay a queue of skipped tracks.
+
+Artwork and text enrichers run in configured order on private snapshots.
+The poll loop accepts results only for the current playback generation.
+The optional top-level `enrichment_budget_seconds` (default 45) limits total
+waiting for background lookups and prefetch, including queue time. Each
+lookup is also subject to `enrichment_deadline_seconds` (default 30) or
+its own configured timeout. A blocked request can finish after its deadline,
+but its late changes are discarded. Increase the total budget if you rely
+on slow local AI services.
+
+The artwork cache shares a download between simultaneous requests for
+the same URL and tier. Up to four original downloads run at once per
+cache. Display rendering and physical delivery are outside the lookup budget.
 
 ### Other features
 

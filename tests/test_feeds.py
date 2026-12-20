@@ -406,3 +406,15 @@ def test_index_page_links_to_both_feeds():
     body = resp.data.decode()
     assert "/rss" in body
     assert "/atom" in body
+
+
+def test_background_summary_keeps_original_entry_id():
+    output = _output()
+    output.on_new_item(_music(), MagicMock())
+    original = output._entries[0]
+    updated = _music()
+    updated.summary = "Added later"
+    output.on_new_item(updated, MagicMock())
+    (entry,) = output._entries
+    assert "Added later" in entry.description
+    assert (entry.guid, entry.published) == (original.guid, original.published)
