@@ -11,6 +11,7 @@ through the config UI as by hand.
 from __future__ import annotations
 
 import logging
+import math
 
 from mediainfo.config import Config
 
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 _REQUIRED_CREDENTIAL_FIELDS: dict[tuple, list] = {
     ("sources", "plex"): ["token"],
     ("sources", "emby"): ["api_key"],
-    ("sources", "homeassistant"): ["token", "entity_id"],
+    ("sources", "homeassistant"): ["token"],
     ("sources", "jellyfin"): ["api_key"],
     ("sources", "spotify"): ["client_id", "client_secret"],
     ("enrichers", "fanarttv"): ["api_key"],
@@ -89,3 +90,47 @@ def validate_config(config: Config) -> None:
                     f,
                     val,
                 )
+
+
+def validate_reload(old: Config, new: Config) -> None:
+    """Reject unsafe runtime values before starting or stopping anything."""
+    from mediainfo.config.sources import SOURCE_CONFIG_TYPES
+
+    for name in (
+        "poll_interval_seconds",
+        "rotation_interval_seconds",
+        "enrichment_deadline_seconds",
+        "backoff_initial_seconds",
+        "backoff_max_seconds",
+        "nothing_playing_grace_seconds",
+    ):
+        value = getattr(new, name)
+        minimum_ok = name == "nothing_playing_grace_seconds"
+        if (
+            type(value) not in (int, float)
+            or not math.isfinite(value)
+            or value < 0
+            or (value == 0 and not minimum_ok)
+        ):
+            raise ValueError(f"Invalid {name}")
+    if not isinstance(new.priority, list) or not all(isinstance(n, str) for n in new.priority):
+        raise ValueError("priority must be a list of source names")
+    if len(set(new.priority)) != len(new.priority):
+        raise ValueError("Duplicate source in priority")
+    for name in new.priority:
+        if name not in SOURCE_CONFIG_TYPES and name not in old.priority:
+            raise ValueError(f"Unknown source in priority: {name}")
+        cfg = new.sources.get(name)
+        if (
+            cfg is None
+            or not cfg.enabled
+            or (cfg == old.sources.get(name) and name in old.priority)
+        ):
+            continue
+        port = getattr(cfg, "port", None)
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError(f"Invalid port for {name}")
+        for key in _REQUIRED_CREDENTIAL_FIELDS.get(("sources", name), ()):
+            value = getattr(cfg, key, "")
+            if not value or "${" in value:
+                raise ValueError(f"Missing sources.{name}.{key}")

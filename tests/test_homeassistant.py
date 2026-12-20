@@ -1,26 +1,16 @@
 """Tests for the Home Assistant media_player source (WebSocket API).
 
-The real WebSocketApp/background thread (started in __init__) is never
-actually run here - threading.Thread.start is patched out for every test,
-and messages are fed directly into _on_message() to simulate what the
-connection would otherwise deliver.
+Construction is passive. These tests feed messages directly;
+test_safe_reload.py exercises the live source lifecycle.
 """
 
 import json
 import time
 from typing import Any
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import MagicMock
 
 from mediainfo.config import HomeAssistantConfig
 from mediainfo.sources.homeassistant import HomeAssistantSource
-
-
-@pytest.fixture(autouse=True)
-def no_real_connection():
-    with patch("threading.Thread.start", lambda self: None):
-        yield
 
 
 def _source(**kwargs) -> HomeAssistantSource:

@@ -27,6 +27,7 @@ from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_state import _RotationState, _RouteGroup
 from mediainfo.outputs.base import Output
 from mediainfo.stores.poster_store import PosterStore
+from mediainfo.stores.musiclibrary import MusicLibrary
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,9 @@ class _ArtworkPipeline:
             time.monotonic() + _enricher_deadline(enricher, self.enrichment_deadline_seconds),
         )
         future = _LOOKUPS.submit(enricher.enrich, candidate)
+        library = getattr(enricher, "library", None)
+        if isinstance(library, MusicLibrary):
+            library.track_lookup(future)
         while not cancel.is_set() and (left := end - time.monotonic()) > 0:
             done, _ = concurrent.futures.wait([future], timeout=min(left, 0.1))
             if done:

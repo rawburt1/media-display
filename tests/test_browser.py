@@ -1,26 +1,15 @@
 """Tests for the browser-extension WebSocket source.
 
-The real Flask/flask_sock server (started in __init__) is never actually
-run here - threading.Thread.start is patched out for every test, since
-none of this source's logic needs a live socket to exercise: message
-handling, staleness, and state selection are all plain method calls.
+Construction is passive. These tests feed messages directly;
+test_safe_reload.py exercises the live source lifecycle.
 """
 
 import json
 import time
 from typing import Any
-from unittest.mock import patch
-
-import pytest
 
 from mediainfo.config import BrowserConfig
 from mediainfo.sources.browser import BrowserSource
-
-
-@pytest.fixture(autouse=True)
-def no_real_server():
-    with patch("threading.Thread.start", lambda self: None):
-        yield
 
 
 def _source(**kwargs) -> BrowserSource:

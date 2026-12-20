@@ -247,6 +247,20 @@ source/output whose dependency isn't installed is skipped with a clear log
 message at startup rather than crashing the app - see pyproject.toml for the
 full list of extras.
 
+### Reloading playback sources
+
+A change to source priority reuses existing connections. A changed or removed
+source is stopped after the old playback workers drain. For example, changing
+the browser token disconnects old WebSockets before binding the same port again.
+A priority-only change leaves those WebSockets connected.
+
+Invalid reloads leave the running configuration in place. If activation fails
+(for example, a port is occupied), the service tries to restart the previous
+configuration and reconnect its outputs. Check the log and correct the file
+before restarting. The file on disk is never rewritten by rollback. A device
+being temporarily offline still follows the usual retry policy.
+Changes to outputs, HTTP settings and authentication require a restart.
+
 ### Troubleshooting
 
 - **Nothing shows up / `/health` reports sources as `not_configured`**: a
@@ -283,7 +297,7 @@ full list of extras.
   being replaced is itself backed up first, so a restore can always be
   undone the same way. The last 10 backups are kept; older ones are pruned
   automatically. Restart afterwards if the restored config changes
-  `outputs` or `auth` - everything else hot-reloads within a few seconds.
+  `outputs`, `http` or `auth`.
   No shell access? The config UI's "Advanced configuration" page has the
   same list under a "Backups" panel, with a Restore button per entry.
 
