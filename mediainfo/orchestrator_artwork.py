@@ -106,20 +106,19 @@ class _ArtworkPipeline:
         genuinely new item exactly once per tick even when several groups
         pick it.
 
-        Sources return a fresh (unenriched) NowPlaying every poll. For a
-        group already playing the same identity that's fine - the SAME_ITEM
-        path only reads position/duration off it. For a group *newly*
-        binding it, prefer (in order): the object another group picking it
-        this tick already enriched, the already-enriched `current` of a
-        group that was playing it before this tick, or - only when neither
-        exists - enrich the fresh object now.
+        Compare source images before enrichment. A new cover for a known
+        recording should rebuild its pool once, without another history row.
         """
         if item is None:
             return None
-        if group.current is not None and group.current.identity == item.identity:
-            return item
         if item.identity in prepared:
             return prepared[item.identity]
+        if (
+            group.current is not None
+            and group.current.identity == item.identity
+            and not item.has_new_artwork(group.current)
+        ):
+            return item
         donor = next(
             (
                 g.current
@@ -128,6 +127,10 @@ class _ArtworkPipeline:
             ),
             None,
         )
+        if donor is not None and item.has_new_artwork(donor):
+            self.enrich_item(item)
+            prepared[item.identity] = item
+            return item
         if donor is not None:
             # Keep the donor's enrichment; carry over the fresh poll's
             # playback position (the donor group's own SAME_ITEM refresh
@@ -286,6 +289,8 @@ class _ArtworkPipeline:
         later.
         """
         assert group.current is not None  # only called while something is playing
+        if getattr(output, "receives_playing_images", True) is False:
+            return
         state = group.rotation_state[index]
         images = group.current.images
         tier: CacheTier = "music" if group.current.media_type == "music" else "default"

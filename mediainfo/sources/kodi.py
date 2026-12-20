@@ -152,6 +152,9 @@ class KodiSource(MediaSource):
                 source=self.name,
                 media_type=media_type,
                 title=title,
+                track_id=str(item["id"])
+                if kodi_type == "song" and item.get("id", -1) not in (None, -1)
+                else "",
                 subtitle=subtitle,
                 album=item.get("album", "") if media_type == "music" else "",
                 images=images,

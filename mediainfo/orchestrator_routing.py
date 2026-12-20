@@ -180,12 +180,20 @@ class _RoutingEngine:
 
         group.nothing_playing_since = None
 
+        if (
+            group.current is not None
+            and now_playing.identity == group.current.identity
+            and now_playing.has_new_artwork(group.current)
+        ):
+            self._handle_new_item(group, now_playing, artwork_only=True)
+            return
         transition = classify(group, now_playing)
         if transition is _Transition.SAME_ITEM_ROTATE:
             self._refresh_position(group, now_playing)
             self._maybe_rotate(group)
         elif transition is _Transition.SAME_ITEM_NO_ARTWORK:
             self._refresh_position(group, now_playing)
+            self._recheck_filters(group)
             # Same no-artwork item: the group's image outputs stay in the
             # idle-wallpaper set computed at the end of tick(), without
             # text-only outputs being notified to go idle.
@@ -240,7 +248,9 @@ class _RoutingEngine:
         # Idle wallpapers themselves are pushed at the end of tick() (see
         # _show_idle), once every group has settled.
 
-    def _handle_new_item(self, group: _RouteGroup, now_playing: NowPlaying) -> None:
+    def _handle_new_item(
+        self, group: _RouteGroup, now_playing: NowPlaying, *, artwork_only: bool = False
+    ) -> None:
         # Enrichment already happened in _ArtworkPipeline.prepare_item
         # (shared across groups picking the same item this tick).
         logger.info(
@@ -251,6 +261,7 @@ class _RoutingEngine:
             len(now_playing.images),
         )
 
+        previously_filtered = group.filtered_outputs
         group.current = now_playing
         group.filtered_outputs = self._compute_filtered(group, now_playing)
 
@@ -259,6 +270,15 @@ class _RoutingEngine:
             if index in group.filtered_outputs:
                 if getattr(getattr(output, "config", None), "idle_when_filtered", False):
                     self._call_output(index, output.on_idle)
+            elif (
+                artwork_only
+                and index not in previously_filtered
+                and getattr(output, "receives_playing_images", True) is False
+                and not output.handles_images
+            ):
+                # A late cover is not a second track-start event for text
+                # displays or MQTT automations.
+                continue
             else:
                 # A copy, not now_playing/group.current itself - see the
                 # matching comment on _ArtworkPipeline.show_image_for_output
@@ -383,9 +403,17 @@ class _RoutingEngine:
         for group in self.groups:
             if group.current is None:
                 notify.update(group.output_indices)
-                wallpaper.update(group.output_indices)
+                wallpaper.update(i for i in group.output_indices if self.outputs[i].handles_images)
             elif not group.current.images:
-                wallpaper.update(group.output_indices)
+                for index in group.output_indices:
+                    output = self.outputs[index]
+                    if index in group.filtered_outputs or not output.handles_images:
+                        continue
+                    wallpaper.add(index)
+                    # These devices have no metadata view to replace the
+                    # previous frame if no usable wallpaper can be found.
+                    if getattr(output, "clear_missing_artwork", False) is True:
+                        notify.add(index)
         return notify, wallpaper
 
     def _show_idle(self) -> None:

@@ -14,6 +14,7 @@ rather than reaching into Orchestrator's private single-group state.
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -29,7 +30,7 @@ from mediainfo.stores.history import PlaybackHistory
 from mediainfo.idle.base import IdleWallpaperSource
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _DEFAULT_ENRICHMENT_DEADLINE_SECONDS, _ArtworkPipeline
-from mediainfo.orchestrator_health import _HealthTracker
+from mediainfo.orchestrator_health import _BackoffState, _HealthTracker
 from mediainfo.orchestrator_idle import _IdleBatchManager
 from mediainfo.orchestrator_polling import _SourcePoller
 from mediainfo.orchestrator_routing import _RoutingEngine
@@ -39,6 +40,8 @@ from mediainfo.stores.poster_store import PosterStore
 from mediainfo.sources.base import MediaSource
 
 logger = logging.getLogger(__name__)
+
+_OUTPUT_DELAYS = (2, 5, 10, 30)
 
 _CACHE_PURGE_INTERVAL_SECONDS = 24 * 60 * 60
 
@@ -135,6 +138,9 @@ class Orchestrator:
         # short poll interval doesn't make the watchdog trigger-happy over
         # a single slow tick.
         self._watchdog_stale_seconds = max(poll_interval_seconds * 6, 60)
+        # Only the poll thread touches these deadlines. The latest desired
+        # frame already lives in the route group, never queue old frames.
+        self._retries: dict[int, _BackoffState] = {}
         self._health = _HealthTracker()
         self._poller = _SourcePoller(
             health=self._health,
@@ -225,7 +231,11 @@ class Orchestrator:
         while not self._stop_event.is_set():
             try:
                 self._tick()
+                wait = self._next_wait_seconds()
             except Exception:
+                # A failed poll may leave a retry deadline in the past.
+                # Avoid spinning until the source recovers.
+                wait = self.poll_interval_seconds
                 logger.exception("Unexpected error in orchestrator loop")
             # Recorded after _tick() returns (successfully or via the
             # except above) rather than before it runs, so staleness
@@ -234,18 +244,18 @@ class Orchestrator:
             # timeout), this line is simply never reached again, which is
             # exactly the condition _supervise() needs to detect.
             self._health.record_tick(time.monotonic())
-            self._stop_event.wait(self._next_wait_seconds())
+            self._stop_event.wait(wait)
 
     def _next_wait_seconds(self) -> float:
-        """The pause before the next tick: poll_interval_seconds, or less
-        when a group is inside its nothing-playing grace window - then the
-        next tick comes as soon as the grace is over, so a stop reaches the
-        outputs one grace period after it was first seen rather than a
-        whole poll interval (plus a tick) later."""
+        """Wake for the next poll, end of stop grace, or device retry."""
         grace_left = self._router.seconds_until_grace_ends()
-        if grace_left is None:
-            return self.poll_interval_seconds
-        return min(self.poll_interval_seconds, grace_left)
+        wait = self.poll_interval_seconds
+        if grace_left is not None:
+            wait = min(wait, grace_left)
+        if self._retries:
+            due = min(state.next_attempt for state in self._retries.values())
+            wait = min(wait, max(0.0, due - time.monotonic()))
+        return wait
 
     def _supervise(self) -> None:
         """Runs on its own daemon thread for the orchestrator's whole
@@ -293,8 +303,12 @@ class Orchestrator:
         # schedule hiccup never sets) an output's update() health state.
         # getattr: tolerate duck-typed outputs (tests) that don't inherit
         # Output, same as the `config`/`last_poll_failed` accesses do.
-        for output in self.outputs:
+        for index, output in enumerate(self.outputs):
+            # Pixoo's schedule hook also redraws the previously rendered
+            # frame. During an outage it must not bypass the retry deadline.
             tick = getattr(output, "on_schedule_tick", None)
+            if index in self._retries:
+                tick = getattr(output, "on_backoff_tick", tick)
             if tick is not None:
                 self._safe_call(tick)
 
@@ -302,10 +316,47 @@ class Orchestrator:
         # Stripped here, once per poll result, rather than per group - so
         # groups sharing an item never double-process it.
         for item in results:
+            item.capture_source()
             if item.media_type == "music":
                 item.title = _strip_parenthetical(item.title)
 
         self._router.tick(results, self._history)
+        self._retry_due_outputs()
+
+    def _retry_due_outputs(self) -> None:
+        """Resolve the latest state *after* polling and rotation. In particular,
+        never replay B when the source has already advanced to C, or retain
+        a temporary idle path that was deleted after the first attempt.
+        """
+        if not self._retries:
+            return
+        for group in self._groups:
+            for index in group.output_indices:
+                pending = self._retries.get(index)
+                if pending is None or time.monotonic() < pending.next_attempt:
+                    continue
+                output = self.outputs[index]
+                if index in group.filtered_outputs:
+                    if getattr(getattr(output, "config", None), "idle_when_filtered", False):
+                        self._call_output(index, output.on_idle)
+                    else:
+                        del self._retries[index]
+                    continue
+                current = group.current
+                if (
+                    current is not None
+                    and current.media_type == "music"
+                    and self.get_hitster_safe()
+                ):
+                    self._call_output(index, output.on_idle)
+                elif current is not None and not output.receives_playing_images:
+                    self._call_output(index, output.on_new_item, copy.copy(current), self.cache)
+                elif current is not None and current.images:
+                    self._artwork.show_image_for_output(group, index, output)
+                elif output.handles_images and index in self._idle.rotation_state:
+                    self._idle.show_image_for_output(index, output)
+                else:
+                    self._call_output(index, output.on_idle)
 
     def _refresh_artwork(self) -> None:
         """Re-enrich and re-push each group's current item, if any - see
@@ -380,13 +431,26 @@ class Orchestrator:
         return self._poller.poll(self.sources, self._groups)
 
     def _call_output(self, index: int, func, *args) -> None:
-        """Call an output method, recording any exception for health reporting."""
+        """Only actual deliveries can clear failures. Repeated idle calls
+        and rotation ticks share the same per-device retry deadline."""
+        if getattr(func, "__func__", None) is Output.on_new_item:
+            return
+        pending = self._retries.get(index)
+        if pending is not None and time.monotonic() < pending.next_attempt:
+            return
         try:
             func(*args)
-            self._health.record_output_success(index)
         except Exception as exc:
             logger.exception("Output error in %s", func)
-            self._health.record_output_error(index, str(exc), time.monotonic())
+            now = time.monotonic()
+            self._health.record_output_error(index, str(exc), now)
+            if getattr(self.outputs[index], "retry_delivery", False) is True:
+                previous = pending.delay if pending else 0
+                delay = next((d for d in _OUTPUT_DELAYS if d > previous), _OUTPUT_DELAYS[-1])
+                self._retries[index] = _BackoffState(delay, now + delay)
+        else:
+            self._retries.pop(index, None)
+            self._health.record_output_success(index)
 
     @staticmethod
     def _safe_call(func, *args) -> None:

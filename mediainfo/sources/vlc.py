@@ -9,6 +9,7 @@ username and that password - there is no username field in VLC itself.
 from __future__ import annotations
 
 import logging
+from uuid import uuid4
 from typing import Optional
 
 import requests
@@ -29,6 +30,8 @@ class VlcSource(MediaSource):
 
     def __init__(self, config: VlcConfig):
         self.config = config
+        self._playing: Optional[tuple] = None
+        self._art_version = ""
         self._base_url = f"http://{config.host}:{config.port}"
         self._auth = ("", config.password) if config.password else None
 
@@ -51,6 +54,7 @@ class VlcSource(MediaSource):
             status = response.json()
 
             if status.get("state") not in _ACTIVE_STATES:
+                self._playing = None
                 return None
 
             meta = ((status.get("information") or {}).get("category") or {}).get("meta") or {}
@@ -78,6 +82,10 @@ class VlcSource(MediaSource):
             elapsed = status.get("time")
             duration = status.get("length")
 
+            key = (status.get("currentplid"), title, artist, album, meta.get("filename"))
+            if key != self._playing:
+                self._playing = key
+                self._art_version = uuid4().hex
             return NowPlaying(
                 source=self.name,
                 media_type=media_type,
@@ -99,4 +107,12 @@ class VlcSource(MediaSource):
         # image is embedded in the file, or none - a 404 there just means
         # no artwork, which the usual enrichers get a chance to find
         # instead, same as any other source with patchy artwork support).
-        return [Artwork(url=f"{self._base_url}/art", auth=self._auth, label="Artwork (VLC)")]
+        # URL fragments distinguish local cache and history entries without
+        # changing the HTTP endpoint or sending metadata to the server.
+        return [
+            Artwork(
+                url=f"{self._base_url}/art#vlc-{self._art_version}",
+                auth=self._auth,
+                label="Artwork (VLC)",
+            )
+        ]

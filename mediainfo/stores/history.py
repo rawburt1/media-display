@@ -87,6 +87,8 @@ class PlaybackHistory:
         touches an already-existing table, so older databases need this
         explicit migration instead."""
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(plays)")}
+        if "playback_key" not in columns:
+            self._conn.execute("ALTER TABLE plays ADD COLUMN playback_key TEXT")
         if _DISPLAYS_COLUMN not in columns:
             self._conn.execute(
                 f"ALTER TABLE plays ADD COLUMN {_DISPLAYS_COLUMN} TEXT NOT NULL DEFAULT '[]'"
@@ -105,6 +107,7 @@ class PlaybackHistory:
 
     def _record(self, now_playing: NowPlaying, destinations: List[str]) -> None:
         now = time.time()
+        playback_key = json.dumps(now_playing.identity)
         # Prefer real cover/poster art for the row's thumbnail, not an
         # artist bio photo (see Artwork.is_artist_photo).
         artwork_url = next(
@@ -113,20 +116,19 @@ class PlaybackHistory:
         )
         with self._lock:
             latest = self._conn.execute(
-                "SELECT source, title, subtitle, played_at FROM plays"
-                " ORDER BY played_at DESC, id DESC LIMIT 1"
+                "SELECT playback_key, played_at FROM plays ORDER BY played_at DESC, id DESC LIMIT 1"
             ).fetchone()
             if (
                 latest is not None
-                and latest[:3] == (now_playing.source, now_playing.title, now_playing.subtitle)
-                and now - latest[3] < self.dedupe_window_seconds
+                and latest[0] == playback_key
+                and now - latest[1] < self.dedupe_window_seconds
             ):
                 return
 
             self._conn.execute(
                 "INSERT INTO plays"
-                " (played_at, source, media_type, title, subtitle, album, artwork_url, displays)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " (played_at, source, media_type, title, subtitle, album, artwork_url, displays, playback_key)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     now,
                     now_playing.source,
@@ -136,6 +138,7 @@ class PlaybackHistory:
                     now_playing.album,
                     artwork_url,
                     json.dumps(destinations),
+                    playback_key,
                 ),
             )
             self._conn.execute(

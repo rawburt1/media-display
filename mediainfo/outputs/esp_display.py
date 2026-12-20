@@ -71,6 +71,7 @@ def render_for_panel(image_path: Path, width: int, height: int, fit: str, qualit
 
 class EspDisplayOutput(Output):
     name = "esp_display"
+    clear_missing_artwork = True
     config_class = EspDisplayConfig
     # Only real album art for music - never a rotated artist photo.
     music_album_art_only = True

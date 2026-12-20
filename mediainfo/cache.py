@@ -109,13 +109,13 @@ def _atomic_write_text(text: str, out_path: Path, encoding: str = "utf-8") -> No
         raise
 
 
-def _write_temp_file(data: bytes, suffix: str) -> Path:
+def _write_temp_file(data: bytes, suffix: str, directory: Optional[Path] = None) -> Path:
     """Write data to a fresh temp file and return its path - deleting the
     file again if the write fails (e.g. ENOSPC), since the caller never
     gets a path to clean up in that case. Without this, a full temp dir
     turns every failed download into one more leaked empty file.
     """
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as f:
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False, dir=directory) as f:
         path = Path(f.name)
         try:
             f.write(data)
@@ -171,7 +171,9 @@ class ImageCache:
             "music": self.music_dir,
         }
 
-    def get_path(self, artwork: Optional[Artwork], tier: CacheTier = "default") -> Optional[Path]:
+    def get_path(
+        self, artwork: Optional[Artwork], tier: CacheTier = "default", *, cached_only: bool = False
+    ) -> Optional[Path]:
         """Return a local file path for the artwork, downloading it if needed.
 
         Returns None if there is no artwork (or its URL is empty). `tier`
@@ -201,8 +203,12 @@ class ImageCache:
             existing.touch()
             return existing
 
+        if cached_only:
+            return None
         headers = {**_HEADERS, **artwork.headers} if artwork.headers else _HEADERS
-        response = requests.get(artwork.url, timeout=10, auth=artwork.auth, headers=headers)
+        response = requests.get(
+            artwork.url.partition("#")[0], timeout=10, auth=artwork.auth, headers=headers
+        )
         response.raise_for_status()
 
         if not response.content:
@@ -228,12 +234,18 @@ class ImageCache:
         jpeg = self._as_jpeg(response.content)
         if jpeg is not None:
             path = base_dir / f"{key}.jpg"
-            path.write_bytes(jpeg)
+            data = jpeg
         else:
             content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
             extension = _EXTENSIONS.get(content_type, _DEFAULT_EXTENSION)
             path = base_dir / f"{key}{extension}"
-            path.write_bytes(response.content)
+            data = response.content
+        # Publish only complete originals, including concurrent prefetches.
+        temp = _write_temp_file(data, path.suffix, directory=base_dir)
+        try:
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
         logger.info("Cached artwork %r -> %s", artwork.label or artwork.url, path.name)
         return path
 

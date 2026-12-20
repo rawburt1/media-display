@@ -68,7 +68,7 @@ def test_playing_track(mock_get):
     assert result.media_type == "music"
     assert result.position_seconds == 42.0
     assert result.duration_seconds == 213.0
-    assert result.images[0].url == "http://192.168.1.60:8080/art"
+    assert result.images[0].url.startswith("http://192.168.1.60:8080/art#vlc-")
     assert result.images[0].auth == ("", "secret")
 
 

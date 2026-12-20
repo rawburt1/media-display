@@ -86,7 +86,7 @@ class _IdleBatchManager:
         self._build_rotation_states = build_rotation_states
         self.idle_source = idle_source
         # The transform_pipeline of whichever source produced the current
-        # batch (self.images) - see refetch() and _show_image_for_output().
+        # batch (self.images) - see refetch() and show_image_for_output().
         # [] until the first successful refetch; a batch loaded from disk
         # at startup has no known attribution either, so this stays []
         # until the next live fetch succeeds (self-healing, not persisted).
@@ -250,7 +250,7 @@ class _IdleBatchManager:
         for index in sorted(self.wallpaper_indices):
             self._call_output(index, self.outputs[index].on_new_item, self.now_playing, self.cache)
         for index in sorted(self.wallpaper_indices):
-            self._show_image_for_output(index, self.outputs[index])
+            self.show_image_for_output(index, self.outputs[index])
             self._pushed.add(index)
 
     def _load_persisted_batch(self) -> List[Artwork]:
@@ -299,7 +299,7 @@ class _IdleBatchManager:
                 self._pushed.add(index)
                 state.last_rotation = now
                 self._call_output(index, output.on_new_item, self.now_playing, self.cache)
-                self._show_image_for_output(index, output)
+                self.show_image_for_output(index, output)
                 continue
 
             if now - state.last_rotation < self.rotation_interval_seconds:
@@ -308,9 +308,9 @@ class _IdleBatchManager:
             if multi_image:
                 state.position = (state.position + 1) % len(state.order)
             state.last_rotation = now
-            self._show_image_for_output(index, output)
+            self.show_image_for_output(index, output)
 
-    def _show_image_for_output(self, index: int, output: Output) -> None:
+    def show_image_for_output(self, index: int, output: Output) -> None:
         """Resolve and push the output's current rotation pick - falling
         through the rest of the batch (in rotation order) if that pick
         fails to fetch (e.g. rejected by the cache's minimum-size filter),
