@@ -40,6 +40,8 @@ class Output(ABC):
     # Video, for example, needs artwork only during active playback.
     receives_playing_images: bool = True
     clear_missing_artwork: bool = False
+    # Opt in for destinations that can replay the current frame or metadata.
+    retry_delivery: bool = False
 
     # Set to True (e.g. on PixooOutput) to skip artist-photo images
     # (Artwork.is_artist_photo) while showing music, so this output only

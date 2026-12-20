@@ -75,6 +75,7 @@ _STATE_REPUBLISH_INTERVAL_SECONDS = 60
 class MqttOutput(Output):
     name = "mqtt"
     receives_playing_images = False
+    retry_delivery = True
     config_class = MqttConfig
     handles_images = False
 
@@ -210,15 +211,16 @@ class MqttOutput(Output):
         self._publish_hitster_safe_state()
 
     def _publish(self, payload: dict) -> None:
-        try:
-            self._client.publish(
-                self.config.topic,
-                json.dumps(payload),
-                qos=self.config.qos,
-                retain=self.config.retain,
-            )
-        except Exception:
-            logger.exception("MQTT publish failed")
+        # publish() can reject a message without raising (e.g. disconnected).
+        # Let the orchestrator own retry timing and the output error streak.
+        result = self._client.publish(
+            self.config.topic,
+            json.dumps(payload),
+            qos=self.config.qos,
+            retain=self.config.retain,
+        )
+        if isinstance(result.rc, int) and result.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise ConnectionError(f"MQTT publish failed (rc={result.rc})")
 
     def _publish_health_state(self) -> None:
         if self._health_fn is None:

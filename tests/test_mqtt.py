@@ -130,14 +130,15 @@ def test_update_is_noop(MockClient):
 
 
 @patch("mediainfo.outputs.mqtt.mqtt.Client")
-def test_publish_exception_does_not_propagate(MockClient):
+def test_publish_exception_reaches_delivery_tracker(MockClient):
     mock_client = MockClient.return_value
     mock_client.publish.side_effect = RuntimeError("broker gone")
     output = MqttOutput(_config())
 
-    # Should not raise
-    output.on_idle()
-    output.on_new_item(_now_playing(), MagicMock())
+    with pytest.raises(RuntimeError, match="broker gone"):
+        output.on_idle()
+    with pytest.raises(RuntimeError, match="broker gone"):
+        output.on_new_item(_now_playing(), MagicMock())
 
 
 @patch("mediainfo.outputs.mqtt.mqtt.Client")

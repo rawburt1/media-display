@@ -80,6 +80,20 @@ Sources: **Unsplash**, **Pexels**, **local folders** (random pictures from your 
 - `idle_mode: random` (instead of the default `priority`) picks the winning source at random each batch instead of always preferring the same one first - either way, exactly one source's pictures show per batch, never blended.
 - The last successfully-fetched batch is also persisted to disk and reloaded on restart, so a source being down right when the process restarts doesn't blank outputs either, as long as the previous batch's cached image files haven't since been purged (see `cache.idle_max_age_hours`).
 
+### Track changes and delivery retries
+
+Music uses the provider track ID when available (Spotify and Kodi songs).
+Otherwise the source, original title, artist and album distinguish recordings,
+even when the displayed title omits a version suffix. A late or replacement
+cover refreshes the artwork without starting another play in history. VLC's
+current cover is cached separately for each observed play.
+
+Pixoo, Ulanzi and MQTT retry failed playback deliveries after 2, 5, 10 and
+then 30 seconds, using the latest routed state. Each destination has its own
+retry timer. A successful delivery resets that timer. The poll loop can wake
+early for a retry, but slow source or device calls can still delay it.
+MQTT success means that the local client accepted the publish request.
+
 ### Other features
 
 - **Manual artwork overrides** — pin a specific image for a title/subtitle that never gets a good poster from any enricher, via the config UI's "Overrides" page. On by default (`overrides.enabled: true`).

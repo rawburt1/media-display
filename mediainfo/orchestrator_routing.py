@@ -185,7 +185,7 @@ class _RoutingEngine:
             and now_playing.identity == group.current.identity
             and now_playing.has_new_artwork(group.current)
         ):
-            self._handle_new_item(group, now_playing)
+            self._handle_new_item(group, now_playing, artwork_only=True)
             return
         transition = classify(group, now_playing)
         if transition is _Transition.SAME_ITEM_ROTATE:
@@ -248,7 +248,9 @@ class _RoutingEngine:
         # Idle wallpapers themselves are pushed at the end of tick() (see
         # _show_idle), once every group has settled.
 
-    def _handle_new_item(self, group: _RouteGroup, now_playing: NowPlaying) -> None:
+    def _handle_new_item(
+        self, group: _RouteGroup, now_playing: NowPlaying, *, artwork_only: bool = False
+    ) -> None:
         # Enrichment already happened in _ArtworkPipeline.prepare_item
         # (shared across groups picking the same item this tick).
         logger.info(
@@ -259,6 +261,7 @@ class _RoutingEngine:
             len(now_playing.images),
         )
 
+        previously_filtered = group.filtered_outputs
         group.current = now_playing
         group.filtered_outputs = self._compute_filtered(group, now_playing)
 
@@ -267,6 +270,15 @@ class _RoutingEngine:
             if index in group.filtered_outputs:
                 if getattr(getattr(output, "config", None), "idle_when_filtered", False):
                     self._call_output(index, output.on_idle)
+            elif (
+                artwork_only
+                and index not in previously_filtered
+                and getattr(output, "receives_playing_images", True) is False
+                and not output.handles_images
+            ):
+                # A late cover is not a second track-start event for text
+                # displays or MQTT automations.
+                continue
             else:
                 # A copy, not now_playing/group.current itself - see the
                 # matching comment on _ArtworkPipeline.show_image_for_output

@@ -8,10 +8,12 @@ import requests
 from PIL import Image
 
 from mediainfo.cache import ImageCache
-from mediainfo.config import EspDisplayConfig, UlanziConfig, VlcConfig
+from mediainfo.config import EspDisplayConfig, MqttConfig, PixooConfig, UlanziConfig, VlcConfig
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.orchestrator import Orchestrator
 from mediainfo.outputs.esp_display import EspDisplayOutput
+from mediainfo.outputs.mqtt import MqttOutput
+from mediainfo.outputs.pixoo import PixooOutput
 from mediainfo.outputs.ulanzi import UlanziOutput
 from mediainfo.sources.vlc import VlcSource
 
@@ -43,7 +45,7 @@ def player(tmp_path, items, output, enrichers=None, **options):
     source.get_now_playing.side_effect = items
     return Orchestrator(
         sources=[source],
-        outputs=[output],
+        outputs=output if isinstance(output, list) else [output],
         enrichers=enrichers or [],
         cache=ImageCache(tmp_path / "cache"),
         poll_interval_seconds=5,
@@ -171,3 +173,118 @@ def test_vlc_reuses_art_only_until_playback_stops():
         assert source.get_now_playing().images[0].url == before
         assert source.get_now_playing() is None
         assert source.get_now_playing().images[0].url != before
+
+
+def test_pixoo_retries_current_frame_before_rotation(tmp_path, covers):
+    pixoo = PixooOutput(PixooConfig(ip="192.0.2.1"), ImageCache(tmp_path / "pixoo"))
+    items = [track("A", covers[0])] + [track("B", covers[1]) for _ in range(3)]
+    app = player(tmp_path, items, pixoo)
+    attempts = []
+
+    def post(payload):
+        if payload["Command"] == "Draw/SendHttpGif":
+            attempts.append(payload["PicData"])
+            if len(attempts) == 2:
+                raise requests.Timeout("temporary outage")
+        return {"error_code": 0}
+
+    with (
+        patch.object(pixoo, "_post", side_effect=post),
+        patch("mediainfo.orchestrator_artwork.random.uniform", return_value=0),
+        patch("mediainfo.orchestrator.time.monotonic", return_value=100) as clock,
+    ):
+        app._tick()
+        app._tick()
+        assert len(attempts) == 2
+        assert attempts[0] != attempts[1]
+        assert app._next_wait_seconds() == 2
+        clock.return_value += 1
+        app._tick()
+        assert len(attempts) == 2
+        assert 0 in app.get_health()["output_errors"]
+        clock.return_value += 1
+        app._tick()
+    assert attempts[2:] == [attempts[1]]
+    assert not app.get_health()["output_errors"]
+
+
+def test_pixoo_outage_coalesces_tracks_without_blocking_esp(tmp_path, covers):
+    pixoo = PixooOutput(PixooConfig(ip="192.0.2.1"), ImageCache(tmp_path / "pixoo"))
+    panel = EspDisplayOutput(EspDisplayConfig())
+    items = [track("A", covers[0]), track("B", covers[1]), track("C", covers[0])]
+    app = player(tmp_path, items, [pixoo, panel])
+    with (
+        patch.object(pixoo, "update", side_effect=[requests.Timeout(), None]) as send,
+        patch("mediainfo.orchestrator.time.monotonic", return_value=100) as clock,
+    ):
+        app._tick()
+        clock.return_value += 1
+        app._tick()
+        assert panel.snapshot()[2].title == "B"
+        assert 0 in app.get_health()["output_errors"]
+        clock.return_value += 1
+        app._tick()
+    assert [call.args[0].title for call in send.call_args_list] == ["A", "C"]
+    assert panel.snapshot()[2].title == "C"
+    assert not app.get_health()["output_errors"]
+
+
+def test_text_retry_intervals_cap_and_reset_on_success(tmp_path):
+    screen = UlanziOutput(UlanziConfig(device_ip="192.0.2.1"))
+    app = player(tmp_path, [track("A") for _ in range(6)] + [track("B")], screen)
+    failures = [requests.Timeout() for _ in range(5)]
+    with (
+        patch(
+            "mediainfo.outputs.ulanzi.requests.post",
+            side_effect=[*failures, Mock(), requests.Timeout()],
+        ) as send,
+        patch("mediainfo.orchestrator.time.monotonic", return_value=100) as clock,
+    ):
+        for delay in (2, 5, 10, 30, 30):
+            app._tick()
+            assert app._next_wait_seconds() == min(5, delay)
+            assert app._retries[0].next_attempt == clock.return_value + delay
+            clock.return_value += delay
+        app._tick()
+        assert not app.get_health()["output_errors"]
+        app._tick()
+        assert app._next_wait_seconds() == 2
+    assert send.call_count == 7
+
+
+def test_mqtt_publish_rejection_retries_latest_state(tmp_path, covers):
+    import json
+
+    with patch("mediainfo.outputs.mqtt.mqtt.Client") as client:
+        output = MqttOutput(MqttConfig())
+        publish = client.return_value.publish
+        publish.side_effect = [Mock(rc=4), Mock(rc=0)]
+        app = player(tmp_path, [track("A", covers[0]), track("B"), track("B")], output)
+        with patch("mediainfo.orchestrator.time.monotonic", return_value=100) as clock:
+            app._tick()
+            assert 0 in app.get_health()["output_errors"]
+            clock.return_value += 1
+            app._tick()
+            clock.return_value += 1
+            app._tick()
+        assert [json.loads(c.args[1])["title"] for c in publish.call_args_list] == ["A", "B"]
+        assert not app.get_health()["output_errors"]
+
+
+def test_pixoo_reports_device_rejection_even_with_http_success(tmp_path):
+    output = PixooOutput(PixooConfig(ip="192.0.2.1"), ImageCache(tmp_path))
+    with patch("mediainfo.outputs.pixoo.requests.post") as post:
+        post.return_value.json.return_value = {"error_code": 7}
+        with pytest.raises(OSError, match="error_code=7"):
+            output.on_idle()
+
+
+def test_mqtt_late_cover_does_not_repeat_track_start(tmp_path, covers):
+    with patch("mediainfo.outputs.mqtt.mqtt.Client") as client:
+        output = MqttOutput(MqttConfig())
+        publish = client.return_value.publish
+        publish.return_value.rc = 0
+        app = player(tmp_path, [track("A"), track("A", covers[0])], output)
+        app._tick()
+        app._tick()
+        publish.assert_called_once()

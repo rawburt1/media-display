@@ -148,6 +148,7 @@ _SCROLL_ALIGN = 2
 class PixooOutput(Output):
     name = "pixoo"
     clear_missing_artwork = True
+    retry_delivery = True
     config_class = PixooConfig
     # The LED matrix is too small/low-fidelity to make an unrelated artist
     # bio photo (Wikipedia, Last.fm) worth showing — only show album art.
@@ -320,6 +321,14 @@ class PixooOutput(Output):
     def _half_seconds(self) -> int:
         return self._alternate_seconds or _DEFAULT_ALTERNATE_SECONDS
 
+    def on_backoff_tick(self) -> None:
+        """Keep power and brightness schedules active without replaying stale art."""
+        self._scheduler.tick()
+        self._art_item = None
+        self._art = None
+        self._art_drawn = _NOT_DRAWN
+        self._clock_drawn = None
+
     def on_schedule_tick(self) -> None:
         self._scheduler.tick()
         if not self._clock_showing and self._art is None:
@@ -447,14 +456,7 @@ class PixooOutput(Output):
             def art() -> Frame:
                 return None, image, []
 
-        item = (
-            now_playing.source,
-            now_playing.media_type,
-            now_playing.title,
-            now_playing.subtitle,
-            now_playing.album,
-            now_playing.season,
-        )
+        item = (now_playing.identity, now_playing.media_type, now_playing.season)
         new_item = item != self._art_item
         self._art, self._art_item = art, item
         self._art_alternates = mode == "alternate"
@@ -831,7 +833,12 @@ class PixooOutput(Output):
             reply = response.json()
         except ValueError:
             return {}
-        return reply if isinstance(reply, dict) else {}
+        if not isinstance(reply, dict):
+            return {}
+        code = reply.get("error_code", 0)
+        if code not in (0, "0"):
+            raise OSError(f"Pixoo rejected {payload['Command']} (error_code={code})")
+        return reply
 
 
 def _text_colors(cover: Image.Image) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
