@@ -36,6 +36,10 @@ class Output(ABC):
     # Set to False on text-only outputs (e.g. Ulanzi) so that idle wallpaper
     # images are not routed to them.
     handles_images: bool = True
+    # Active playback and idle wallpapers are separate capabilities.
+    # Video, for example, needs artwork only during active playback.
+    receives_playing_images: bool = True
+    clear_missing_artwork: bool = False
 
     # Set to True (e.g. on PixooOutput) to skip artist-photo images
     # (Artwork.is_artist_photo) while showing music, so this output only

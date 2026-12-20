@@ -180,12 +180,20 @@ class _RoutingEngine:
 
         group.nothing_playing_since = None
 
+        if (
+            group.current is not None
+            and now_playing.identity == group.current.identity
+            and now_playing.has_new_artwork(group.current)
+        ):
+            self._handle_new_item(group, now_playing)
+            return
         transition = classify(group, now_playing)
         if transition is _Transition.SAME_ITEM_ROTATE:
             self._refresh_position(group, now_playing)
             self._maybe_rotate(group)
         elif transition is _Transition.SAME_ITEM_NO_ARTWORK:
             self._refresh_position(group, now_playing)
+            self._recheck_filters(group)
             # Same no-artwork item: the group's image outputs stay in the
             # idle-wallpaper set computed at the end of tick(), without
             # text-only outputs being notified to go idle.
@@ -383,9 +391,17 @@ class _RoutingEngine:
         for group in self.groups:
             if group.current is None:
                 notify.update(group.output_indices)
-                wallpaper.update(group.output_indices)
+                wallpaper.update(i for i in group.output_indices if self.outputs[i].handles_images)
             elif not group.current.images:
-                wallpaper.update(group.output_indices)
+                for index in group.output_indices:
+                    output = self.outputs[index]
+                    if index in group.filtered_outputs or not output.handles_images:
+                        continue
+                    wallpaper.add(index)
+                    # These devices have no metadata view to replace the
+                    # previous frame if no usable wallpaper can be found.
+                    if getattr(output, "clear_missing_artwork", False) is True:
+                        notify.add(index)
         return notify, wallpaper
 
     def _show_idle(self) -> None:

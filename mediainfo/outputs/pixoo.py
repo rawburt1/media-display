@@ -147,6 +147,7 @@ _SCROLL_ALIGN = 2
 
 class PixooOutput(Output):
     name = "pixoo"
+    clear_missing_artwork = True
     config_class = PixooConfig
     # The LED matrix is too small/low-fidelity to make an unrelated artist
     # bio photo (Wikipedia, Last.fm) worth showing — only show album art.

@@ -34,6 +34,7 @@ class FolderOutput(Output):
     """
 
     name = "folder"
+    receives_playing_images = False
     config_class = FolderConfig
 
     def __init__(self, config: FolderConfig):

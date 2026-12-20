@@ -74,6 +74,7 @@ _STATE_REPUBLISH_INTERVAL_SECONDS = 60
 
 class MqttOutput(Output):
     name = "mqtt"
+    receives_playing_images = False
     config_class = MqttConfig
     handles_images = False
 

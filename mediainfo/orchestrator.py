@@ -302,6 +302,7 @@ class Orchestrator:
         # Stripped here, once per poll result, rather than per group - so
         # groups sharing an item never double-process it.
         for item in results:
+            item.capture_source()
             if item.media_type == "music":
                 item.title = _strip_parenthetical(item.title)
 

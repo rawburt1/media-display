@@ -663,7 +663,12 @@ class WebOutput(Output):
             url, media_type = entry
             tier: CacheTier = "music" if media_type == "music" else "default"
             try:
-                path = self._cache.get_path(Artwork(url=url), tier=tier)
+                if "#vlc-" in url:
+                    # An evicted historical cover must never be refetched
+                    # from VLC's endpoint for the *current* song.
+                    path = self._cache.get_path(Artwork(url=url), tier=tier, cached_only=True)
+                else:
+                    path = self._cache.get_path(Artwork(url=url), tier=tier)
             except Exception:
                 logger.exception("Failed to resolve history artwork %s", url)
                 return "", 404

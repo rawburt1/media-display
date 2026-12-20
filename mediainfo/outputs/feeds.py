@@ -62,6 +62,7 @@ class _Entry:
 
 class FeedOutput(Output):
     name = "feed"
+    receives_playing_images = False
     config_class = FeedConfig
     handles_images = False
 

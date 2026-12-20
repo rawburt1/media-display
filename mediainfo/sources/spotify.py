@@ -104,6 +104,7 @@ class SpotifySource(MediaSource):
                 source=self.name,
                 media_type="music",
                 title=title,
+                track_id=item.get("id") or "",
                 subtitle=artist,
                 album=album,
                 artist=artist,

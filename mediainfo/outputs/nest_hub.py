@@ -43,6 +43,7 @@ _CONNECT_TIMEOUT_SECONDS = 10
 
 class NestHubOutput(Output):
     name = "nest_hub"
+    clear_missing_artwork = True
     config_class = NestHubConfig
 
     def __init__(self, config: NestHubConfig, http_port: int = 8090):

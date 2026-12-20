@@ -95,6 +95,7 @@ def _strip_version_info(title: str) -> str:
 
 class UlanziOutput(Output):
     name = "ulanzi"
+    receives_playing_images = False
     config_class = UlanziConfig
     handles_images = False  # text only; idle wallpaper images are not sent here
 

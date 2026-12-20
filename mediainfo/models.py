@@ -102,6 +102,23 @@ class NowPlaying:
     # no headshot for that person.
     cast: List[Dict[str, str]] = field(default_factory=list)
 
+    # Stable provider ID where available. Never derive identity from ids:
+    # enrichers add to that mapping after routing and history selection.
+    track_id: str = ""
+    _source_identity: Optional[tuple] = field(default=None, repr=False, compare=False)
+    source_artwork: tuple = field(default=(), repr=False, compare=False)
+
+    def capture_source(self) -> None:
+        """Snapshot the source before title cleanup or in-place enrichment."""
+        if self._source_identity is not None:
+            return
+        self._source_identity = self.identity
+        self.source_artwork = tuple(a.url for a in self.images)
+
+    def has_new_artwork(self, previous: "NowPlaying") -> bool:
+        # A transient empty poll for the same item shouldn't erase good art.
+        return bool(self.source_artwork and self.source_artwork != previous.source_artwork)
+
     @property
     def identity(self) -> tuple:
         """Fields that define whether two snapshots represent the same thing.
@@ -110,4 +127,10 @@ class NowPlaying:
         "which image is currently shown" (so image rotation doesn't trigger
         re-enrichment or output updates as if the media had changed).
         """
+        if self._source_identity is not None:
+            return self._source_identity
+        if self.media_type == "music":
+            if self.track_id:
+                return (self.source, "music", self.track_id, "id")
+            return (self.source, "music", self.title, self.subtitle, self.album)
         return (self.source, self.title, self.subtitle)
