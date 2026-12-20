@@ -147,6 +147,7 @@ _SCROLL_ALIGN = 2
 
 class PixooOutput(Output):
     name = "pixoo"
+    prefer_source_cover = True
     clear_missing_artwork = True
     retry_delivery = True
     config_class = PixooConfig

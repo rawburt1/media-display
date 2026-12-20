@@ -63,6 +63,7 @@ class _Entry:
 class FeedOutput(Output):
     name = "feed"
     receives_playing_images = False
+    refresh_metadata = True
     config_class = FeedConfig
     handles_images = False
 
@@ -94,9 +95,10 @@ class FeedOutput(Output):
 
         entry = self._make_entry(now_playing)
         with self._lock:
-            # Skip if the same item is re-detected without an intervening change.
+            # Refresh summary/art without creating a second feed entry.
             if self._entries and self._entries[0].identity == entry.identity:
-                return
+                entry.guid = self._entries[0].guid
+                entry.published = self._entries[0].published
             self._entries = [entry]
 
     def _make_entry(self, np: NowPlaying) -> _Entry:
