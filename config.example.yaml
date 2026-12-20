@@ -55,6 +55,11 @@ nothing_playing_grace_seconds: 2
 # ollama_text) uses that value instead of this default.
 enrichment_deadline_seconds: 30
 
+# Total wait per recording for ordered artwork/text lookups and prefetch.
+# The shorter of the remaining budget and each lookup's timeout wins.
+# The original cover can already be shown during this time.
+enrichment_budget_seconds: 45
+
 
 # ---------------------------------------------------------------------------
 # HTTP server

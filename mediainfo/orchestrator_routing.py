@@ -74,7 +74,10 @@ class _RoutingEngine:
                         self._display_names(group)
                     )
 
-        self._show_early_artwork(routed_by_group)
+        # Live playback publishes source snapshots immediately. In single-step
+        # mode prepare_item runs inline, so keep its early preview hook.
+        if self._artwork.background is None:
+            self._show_early_artwork(routed_by_group)
 
         # `prepared` deduplicates enrichment when several groups pick the
         # same item this tick (see _ArtworkPipeline.prepare_item).
@@ -90,6 +93,13 @@ class _RoutingEngine:
         # has settled, so one group going idle never touches another
         # group's outputs.
         self._show_idle()
+        self._maybe_clear_stale_idle_state()
+
+    def publish(self, source: NowPlaying, result: NowPlaying) -> None:
+        """Only the owner thread may replace a group's playback snapshot."""
+        for group in self.groups:
+            if group.current is source:
+                self._handle_new_item(group, result, artwork_only=True)
         self._maybe_clear_stale_idle_state()
 
     def _show_early_artwork(self, routed_by_group: List[Optional[NowPlaying]]) -> None:
@@ -251,8 +261,7 @@ class _RoutingEngine:
     def _handle_new_item(
         self, group: _RouteGroup, now_playing: NowPlaying, *, artwork_only: bool = False
     ) -> None:
-        # Enrichment already happened in _ArtworkPipeline.prepare_item
-        # (shared across groups picking the same item this tick).
+        # The source snapshot and its enriched replacement share this path.
         logger.info(
             "Now playing changed: [%s] %s - %s (%d image(s))",
             now_playing.source,
@@ -275,6 +284,7 @@ class _RoutingEngine:
                 and index not in previously_filtered
                 and getattr(output, "receives_playing_images", True) is False
                 and not output.handles_images
+                and getattr(output, "refresh_metadata", False) is not True
             ):
                 # A late cover is not a second track-start event for text
                 # displays or MQTT automations.
@@ -298,7 +308,19 @@ class _RoutingEngine:
         )
         for index in group.output_indices:
             if index not in group.filtered_outputs:
-                self._artwork.show_image_for_output(group, index, self.outputs[index])
+                output = self.outputs[index]
+                if (
+                    self._artwork.background is not None
+                    and not artwork_only
+                    and (
+                        getattr(output, "early_artwork", False) is True
+                        or getattr(output, "prefer_source_cover", False) is True
+                    )
+                ):
+                    # Prefer the source's first cover to a shuffled fanart pick.
+                    state = group.rotation_state[index]
+                    state.position = state.order.index(0)
+                self._artwork.show_image_for_output(group, index, output)
 
     def _compute_filtered(self, group: _RouteGroup, now_playing: NowPlaying) -> set:
         """Return the group output indices that should be blocked for

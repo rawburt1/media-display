@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -297,6 +298,7 @@ class Config:
     # config exposes `timeout_seconds` (e.g. ai_artwork, ollama_text) uses
     # that value instead - see mediainfo/orchestrator_artwork.py.
     enrichment_deadline_seconds: float = 30
+    enrichment_budget_seconds: float = 45
     alerts: AlertConfig = dataclasses.field(default_factory=AlertConfig)
     overrides: OverridesConfig = dataclasses.field(default_factory=OverridesConfig)
     history: HistoryConfig = dataclasses.field(default_factory=HistoryConfig)
@@ -340,6 +342,9 @@ class Config:
         and validate a Config without writing it to a file first.
         """
         raw = migrate_config(raw)
+        budget = float(raw.get("enrichment_budget_seconds", 45))
+        if not math.isfinite(budget) or budget <= 0:
+            raise ValueError("enrichment_budget_seconds must be finite and positive")
 
         sources = {}
         for name, values in (raw.get("sources") or {}).items():
@@ -416,6 +421,7 @@ class Config:
             backoff_max_seconds=raw.get("backoff_max_seconds", 300),
             nothing_playing_grace_seconds=raw.get("nothing_playing_grace_seconds", 2),
             enrichment_deadline_seconds=raw.get("enrichment_deadline_seconds", 30),
+            enrichment_budget_seconds=budget,
             alerts=AlertConfig(**(raw.get("alerts") or {})),
             overrides=OverridesConfig(**(raw.get("overrides") or {})),
             history=HistoryConfig(**(raw.get("history") or {})),
