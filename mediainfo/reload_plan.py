@@ -81,6 +81,7 @@ def compute_reload_plan(old: Config, new: Config) -> ReloadPlan:
         or new.backoff_max_seconds != old.backoff_max_seconds
         or new.nothing_playing_grace_seconds != old.nothing_playing_grace_seconds
         or new.enrichment_deadline_seconds != old.enrichment_deadline_seconds
+        or new.enrichment_budget_seconds != old.enrichment_budget_seconds
         or new.alerts != old.alerts
     )
 

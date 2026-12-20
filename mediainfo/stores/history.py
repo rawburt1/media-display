@@ -148,6 +148,22 @@ class PlaybackHistory:
             )
             self._conn.commit()
 
+    def update_metadata(self, item: NowPlaying) -> None:
+        """Fill in background results without logging a second play."""
+        url = next(
+            (a.url for a in item.images if not a.is_artist_photo),
+            item.images[0].url if item.images else "",
+        )
+        try:
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "UPDATE plays SET title=?, subtitle=?, album=?, artwork_url=? WHERE id=("
+                    "SELECT id FROM plays WHERE playback_key=? ORDER BY played_at DESC,id DESC LIMIT 1)",
+                    (item.title, item.subtitle, item.album, url, json.dumps(item.identity)),
+                )
+        except sqlite3.Error:
+            logger.exception("Could not update playback history metadata")
+
     def list(self, limit: int = 50) -> List[dict]:
         """Newest first."""
         with self._lock:

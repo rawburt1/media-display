@@ -58,6 +58,9 @@ class Output(ABC):
     # cheap outputs: an output that is slow to update would delay every
     # other output by the same amount, twice per track.
     early_artwork: bool = False
+    # In live mode the source frame precedes asynchronous enrichment.
+    prefer_source_cover: bool = False
+    refresh_metadata: bool = False
 
     # Set to True (e.g. on WebOutput) to include lyrics word-cloud images
     # (Artwork.is_wordcloud) in this output's rotation - False (the

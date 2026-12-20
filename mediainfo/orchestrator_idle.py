@@ -79,6 +79,7 @@ class _IdleBatchManager:
         build_rotation_states: Callable[[int, List[int]], Dict[int, "_RotationState"]],
         idle_source: Optional[IdleWallpaperSource] = None,
     ):
+        self.is_current: Callable[[int], bool] = lambda _: True
         self.outputs = outputs
         self.cache = cache
         self.rotation_interval_seconds = rotation_interval_seconds
@@ -320,44 +321,54 @@ class _IdleBatchManager:
         if not output.handles_images:
             return
         state = self.rotation_state[index]
+        order = state.order[state.position :] + state.order[: state.position]
+        self._call_output(
+            index,
+            self._deliver,
+            index,
+            output,
+            self.now_playing,
+            [self.images[i] for i in order],
+            self._current_transform_pipeline + output.transform_pipeline,
+            index in self.notify_indices,
+        )
 
-        for attempt in range(len(self.images)):
-            artwork = self.images[state.order[(state.position + attempt) % len(state.order)]]
+    def _deliver(
+        self,
+        index: int,
+        output: Output,
+        item: NowPlaying,
+        images: list[Artwork],
+        pipeline: list,
+        clear: bool,
+    ) -> None:
+        # Temporary files live exactly as long as their worker-side send.
+        for artwork in images:
+            if not self.is_current(index):
+                return
             original_path = None
+            image_path = None
             try:
-                original_path = self.cache.download_temp(artwork)
-                if original_path is None:
+                try:
+                    original_path = self.cache.download_temp(artwork)
+                    if original_path is None:
+                        continue
+                    image_path = self.cache.get_transformed_path(original_path, pipeline)
+                except Exception:
+                    logger.exception("Failed to fetch idle wallpaper %s", artwork.url)
                     continue
-                # Source-level styling (e.g. arts' own crop/filter) runs
-                # first, then whatever this specific output's own pipeline
-                # applies - see _current_transform_pipeline in refetch().
-                pipeline = self._current_transform_pipeline + output.transform_pipeline
-                image_path = self.cache.get_transformed_path(original_path, pipeline)
-            except Exception:
-                logger.exception("Failed to fetch idle wallpaper %s", artwork.url)
-                _unlink_temp(original_path)
-                continue
-
-            logger.info("Idle wallpaper: %s", artwork.label)
-            self._call_output(index, output.update, self.now_playing, artwork, image_path)
-            _unlink_temp(original_path)
-            if image_path is not original_path:
-                _unlink_temp(image_path)
-            if not artwork.url.startswith("file://"):
-                # download_temp() returns file:// paths as-is - those belong
-                # to their source, so only sweep our own downloads.
-                _unlink_temp_derivatives(original_path)
-            return
-
-        # Every candidate failed (e.g. network down, temp dir full). An
-        # output of a fully idle group would otherwise never hear that it's
-        # idle - image outputs only get on_idle() when there's no idle
-        # source at all - and keep showing its last frame indefinitely.
-        # Outputs with their own idle display (the Pixoo word clock) need
-        # no wallpaper, so tell them; mirrors orchestrator_artwork.py.
-        if index in self.notify_indices:
+                if self.is_current(index):
+                    output.update(item, artwork, image_path)
+                return
+            finally:
+                if not artwork.url.startswith("file://"):
+                    _unlink_temp(original_path)
+                    if image_path is not original_path:
+                        _unlink_temp(image_path)
+                    _unlink_temp_derivatives(original_path)
+        if clear and self.is_current(index):
             logger.warning(
                 "No fetchable idle wallpaper (%d candidate(s) all failed) - clearing output to idle",
-                len(self.images),
+                len(images),
             )
-            self._call_output(index, output.on_idle)
+            output.on_idle()

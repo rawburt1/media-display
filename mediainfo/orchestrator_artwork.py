@@ -15,6 +15,7 @@ import copy
 import logging
 import random
 import time
+import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
@@ -29,29 +30,11 @@ from mediainfo.stores.poster_store import PosterStore
 
 logger = logging.getLogger(__name__)
 
-# Default per-enricher wall-clock deadline (C2 in
-# docs/architecture-usability-review-2026-07.md): enrichers still run
-# strictly one at a time, in their configured order - several of them read
-# NowPlaying.images/ids left by an earlier one (svt.py's TVDB-id check,
-# fanarttv.py's insert(0, ...) priority), so genuine concurrency would
-# change behavior, not just speed it up. This only bounds the worst case: a
-# single hung/slow enricher no longer blocks every display indefinitely: the
-# tick gives up waiting after this many seconds and moves on to the next
-# enricher. The abandoned call keeps running in the background and may still
-# mutate the item shortly after - a rare, deliberately accepted tradeoff for
-# the common case of a network call that simply never returns.
+# Separate pools prevent a slow lookup from occupying every image worker.
+# Process-wide limits also apply while a configuration reload retires old jobs.
+_LOOKUPS = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="lookup")
+_IMAGES = concurrent.futures.ThreadPoolExecutor(4, thread_name_prefix="artwork")
 _DEFAULT_ENRICHMENT_DEADLINE_SECONDS = 30.0
-
-# How long prefetch_images() waits for all of an item's images to finish
-# downloading concurrently before moving on (C2 in
-# docs/architecture-usability-review-2026-07.md). Unlike enrichers, image
-# downloads have no ordering dependency on each other, so real concurrency
-# here doesn't change behavior - only latency. Each individual download
-# already has its own 10s request timeout (see ImageCache.get_path), so this
-# is a backstop for the aggregate wait, not the primary bound. Best-effort:
-# an image not yet cached when this deadline passes is simply left for
-# show_image_for_output's existing lazy-fetch-with-fallback path, exactly as
-# before this method existed.
 _ARTWORK_PREFETCH_DEADLINE_SECONDS = 20.0
 
 
@@ -59,8 +42,7 @@ def _enricher_deadline(enricher: Any, default: float) -> float:
     """An enricher's own `config.timeout_seconds`, if it has one, takes
     priority over the shared default - e.g. ai_artwork/ollama_text already
     expose a deliberately generous timeout for slow-but-bounded local
-    inference, and shouldn't be cut off by a default tuned for ordinary
-    HTTP lookups.
+    inference, subject to the remaining per-recording budget.
     """
     configured = getattr(getattr(enricher, "config", None), "timeout_seconds", None)
     if isinstance(configured, (int, float)) and not isinstance(configured, bool):
@@ -81,7 +63,12 @@ class _ArtworkPipeline:
         text_enrichers: Optional[List[TextEnricher]] = None,
         enrichment_deadline_seconds: float = _DEFAULT_ENRICHMENT_DEADLINE_SECONDS,
         artwork_prefetch_deadline_seconds: float = _ARTWORK_PREFETCH_DEADLINE_SECONDS,
+        enrichment_budget_seconds: float = 45,
     ):
+        self.is_current: Callable[[int], bool] = lambda _: True
+        self.music_hidden: Callable[[], bool] = lambda: False
+        self.enrichment_budget_seconds = enrichment_budget_seconds
+        self.background: Optional[Callable[[NowPlaying], None]] = None
         self.enrichers = enrichers
         self.text_enrichers = text_enrichers or []
         self.cache = cache
@@ -128,7 +115,7 @@ class _ArtworkPipeline:
             None,
         )
         if donor is not None and item.has_new_artwork(donor):
-            self.enrich_item(item)
+            self._prepare(item)
             prepared[item.identity] = item
             return item
         if donor is not None:
@@ -139,87 +126,100 @@ class _ArtworkPipeline:
             donor.duration_seconds = item.duration_seconds
             prepared[item.identity] = donor
             return donor
-        self.enrich_item(item)
-        # Exactly here - a genuinely new item, once per identity per tick,
-        # after enrichment (so the logged artwork URL is the enriched
-        # pick). The donor/rebind paths above deliberately don't log:
-        # the item was already playing, just on another group. Logs every
-        # display that accepted this identity this tick (identity_displays,
-        # built in _RoutingEngine.tick() before any group's prepare_item()
-        # call), not just this one group - so one entry covers every
-        # display that started showing it together.
+        self._prepare(item)
+        # Record promptly even if a quick skip cancels all remaining lookups.
         if history is not None:
             history.record(item, (identity_displays or {}).get(item.identity, []))
         prepared[item.identity] = item
         return item
 
-    def enrich_item(self, now_playing: NowPlaying) -> None:
-        for enricher in self.enrichers:
-            self._run_enricher_with_deadline(enricher, enricher.enrich, now_playing)
-        self.apply_poster_store(now_playing)
-        self.apply_artwork_override(now_playing)
-        for text_enricher in self.text_enrichers:
-            self._run_enricher_with_deadline(text_enricher, text_enricher.enrich, now_playing)
-        self.prefetch_images(now_playing)
+    def _prepare(self, item: NowPlaying) -> None:
+        if self.background is None:
+            self.enrich_item(item)
+        else:
+            self.background(item)
+
+    def enrich_item(
+        self,
+        now_playing: NowPlaying,
+        cancel: Optional[threading.Event] = None,
+        *,
+        deadline: Optional[float] = None,
+    ) -> None:
+        """Only commit completed lookups, in configured order, to this private item."""
+        cancel = cancel or threading.Event()
+        if deadline is None:
+            deadline = time.monotonic() + self.enrichment_budget_seconds
+        for stage in (self.enrichers, self.text_enrichers):
+            for enricher in stage:
+                if cancel.is_set() or time.monotonic() >= deadline:
+                    break
+                self._run_enricher_with_deadline(enricher, now_playing, deadline, cancel)
+            if cancel.is_set():
+                return
+            if stage is self.enrichers:
+                self.apply_poster_store(now_playing)
+                self.apply_artwork_override(now_playing)
+        self.prefetch_images(now_playing, deadline, cancel)
 
     def _run_enricher_with_deadline(
-        self, enricher: Any, func: Callable[[NowPlaying], None], now_playing: NowPlaying
+        self, enricher: Any, item: NowPlaying, deadline: float, cancel: threading.Event
     ) -> None:
-        """Run one enricher (already wrapped in the caller's usual
-        exception isolation via self._safe_call) but give up waiting past
-        its deadline instead of blocking the rest of this tick - and every
-        display - on it. See _DEFAULT_ENRICHMENT_DEADLINE_SECONDS above for
-        why enrichers still run strictly in order rather than concurrently.
-        """
-        deadline = _enricher_deadline(enricher, self.enrichment_deadline_seconds)
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(self._safe_call, func, now_playing)
-        try:
-            future.result(timeout=deadline)
-        except concurrent.futures.TimeoutError:
-            logger.warning(
-                "%s exceeded its %.0fs enrichment deadline - moving on without "
-                "waiting for it; it may still finish and update this item shortly after",
-                type(enricher).__name__,
-                deadline,
-            )
-        finally:
-            pool.shutdown(wait=False)
+        # A timed-out Python call may still be running. Never let it retain a
+        # reference to the next enricher's input or to a published snapshot.
+        candidate = copy.deepcopy(item)
+        end = min(
+            deadline,
+            time.monotonic() + _enricher_deadline(enricher, self.enrichment_deadline_seconds),
+        )
+        future = _LOOKUPS.submit(enricher.enrich, candidate)
+        while not cancel.is_set() and (left := end - time.monotonic()) > 0:
+            done, _ = concurrent.futures.wait([future], timeout=min(left, 0.1))
+            if done:
+                try:
+                    future.result()
+                except Exception:
+                    logger.exception("Enrichment failed in %s", type(enricher).__name__)
+                else:
+                    if not cancel.is_set() and time.monotonic() <= end:
+                        vars(item).update(copy.deepcopy(vars(candidate)))
+                return
+        future.cancel()
+        if not cancel.is_set():
+            logger.warning("%s exceeded enrichment deadline", type(enricher).__name__)
 
-    def prefetch_images(self, now_playing: NowPlaying) -> None:
-        """Download every enriched image into the cache now, concurrently,
-        so a later show_image_for_output() call for each output finds it
-        already cached instead of blocking on a fresh download the first
-        time that output pushes it (C2 in
-        docs/architecture-usability-review-2026-07.md).
-        """
-        images = now_playing.images
-        if not images:
-            return
+    def prefetch_images(
+        self,
+        now_playing: NowPlaying,
+        deadline: Optional[float] = None,
+        cancel: Optional[threading.Event] = None,
+    ) -> None:
+        """Keep at most four pending downloads per job. Collapse duplicate URLs."""
+        end = time.monotonic() + self.artwork_prefetch_deadline_seconds
+        if deadline is not None:
+            end = min(end, deadline)
         tier: CacheTier = "music" if now_playing.media_type == "music" else "default"
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(images))
+        images = iter({image.url: image for image in now_playing.images}.values())
+        pending: set[concurrent.futures.Future] = set()
         try:
-            futures = [
-                pool.submit(
-                    self._safe_call, lambda artwork=artwork: self.cache.get_path(artwork, tier=tier)
+            while time.monotonic() < end and not (cancel and cancel.is_set()):
+                while len(pending) < 4:
+                    image = next(images, None)
+                    if image is None:
+                        break
+                    pending.add(_IMAGES.submit(self.cache.get_path, image, tier=tier))
+                if not pending:
+                    return
+                done, pending = concurrent.futures.wait(
+                    pending,
+                    timeout=min(0.1, max(0, end - time.monotonic())),
+                    return_when=concurrent.futures.FIRST_COMPLETED,
                 )
-                for artwork in images
-            ]
-            _done, not_done = concurrent.futures.wait(
-                futures, timeout=self.artwork_prefetch_deadline_seconds
-            )
-            if not_done:
-                logger.warning(
-                    "%d of %d artwork prefetch(es) for %r still in progress after "
-                    "%.0fs - moving on, show_image_for_output will fetch lazily if "
-                    "still needed",
-                    len(not_done),
-                    len(images),
-                    now_playing.title,
-                    self.artwork_prefetch_deadline_seconds,
-                )
+                for future in done:
+                    self._safe_call(future.result)
         finally:
-            pool.shutdown(wait=False)
+            for future in pending:
+                future.cancel()
 
     def apply_poster_store(self, now_playing: NowPlaying) -> None:
         """If a static poster is configured for this title (and optionally
@@ -292,42 +292,45 @@ class _ArtworkPipeline:
         if getattr(output, "receives_playing_images", True) is False:
             return
         state = group.rotation_state[index]
-        images = group.current.images
-        tier: CacheTier = "music" if group.current.media_type == "music" else "default"
+        # Capture the rotation and item before handing image I/O to the device.
+        item = copy.copy(group.current)
+        self._call_output(index, self._deliver, index, output, item, state.order, state.position)
 
-        skip_artist_photos = output.music_album_art_only and group.current.media_type == "music"
-        skip_wordclouds = not output.show_wordclouds
-        for attempt in range(len(images)):
-            artwork = images[state.order[(state.position + attempt) % len(state.order)]]
-            if skip_artist_photos and artwork.is_artist_photo:
+    def _deliver(
+        self, index: int, output: Output, item: NowPlaying, order: list[int], position: int
+    ) -> None:
+        images = item.images
+        tier: CacheTier = "music" if item.media_type == "music" else "default"
+        for attempt in range(len(order)):
+            if not self.is_current(index):
+                return
+            artwork = images[order[(position + attempt) % len(order)]]
+            if (
+                output.music_album_art_only
+                and item.media_type == "music"
+                and artwork.is_artist_photo
+            ):
                 continue
-            if skip_wordclouds and artwork.is_wordcloud:
+            if not output.show_wordclouds and artwork.is_wordcloud:
                 continue
             try:
-                image_path = self.cache.get_path(artwork, tier=tier)
-                if image_path is None:
+                path = self.cache.get_path(artwork, tier=tier)
+                if path is None:
                     continue
-                image_path = self.cache.get_transformed_path(image_path, output.transform_pipeline)
+                path = self.cache.get_transformed_path(path, output.transform_pipeline)
             except Exception:
                 logger.exception("Failed to fetch artwork %s", artwork.url)
                 continue
-
-            # A copy, not group.current itself: outputs (several of them
-            # Flask apps serving requests on their own threads) hold onto
-            # whatever they're handed here indefinitely, while group.current
-            # keeps being mutated in place by the orchestrator thread on
-            # every later tick (_refresh_position's position/duration
-            # updates, a future _refresh_artwork() re-enrichment) - handing
-            # out the live object would be a data race by construction. A
-            # shallow copy is enough: the fields that get mutated in place
-            # after the fact (position_seconds, duration_seconds) are plain
-            # scalars on the copy, decoupled from the original.
-            self._call_output(index, output.update, copy.copy(group.current), artwork, image_path)
+            if self.is_current(index):
+                if item.media_type == "music" and self.music_hidden():
+                    output.on_idle()
+                else:
+                    output.update(item, artwork, path)
             return
-
         logger.warning(
             "No fetchable artwork for %s (%d candidate(s) all failed) - clearing output to idle",
-            group.current.title,
+            item.title,
             len(images),
         )
-        self._call_output(index, output.on_idle)
+        if self.is_current(index):
+            output.on_idle()
