@@ -320,8 +320,15 @@ function setFieldValue(field, value) {
 }
 
 function onDetailFieldChange(name, value) {
+  var upload = document.getElementById('pixoo-preview-file');
   setFieldValue(findDetailField(name), value);
   renderComponentDetailBody();
+  // Rebuilding the form otherwise drops the selected file on each edit.
+  var next = document.getElementById('pixoo-preview-file');
+  if (upload && upload.files.length && next) {
+    next.replaceWith(upload);
+    runPixooPreview();
+  }
 }
 function onDetailSecretInput(name, value) {
   // Deliberately no re-render here (mirrors app.html's rawInput) - a full
@@ -733,7 +740,7 @@ function renderPixooPreview() {
     + '<details class="advanced-toggle" open><summary>LED preview</summary>'
     + '<div class="field-help">Upload a poster/album cover to see how it will look on the LED display with the settings above.</div>'
     + '<div class="row-inline" style="margin-top:8px;">'
-    + '<input type="file" accept="image/*" id="pixoo-preview-file">'
+    + '<input type="file" accept="image/*" id="pixoo-preview-file" onchange="runPixooPreview()">'
     + '<button type="button" class="btn secondary small" onclick="runPixooPreview()">Generate preview</button>'
     + '</div>'
     + '<div class="test-result" id="pixoo-preview-error"></div>'
@@ -742,11 +749,71 @@ function renderPixooPreview() {
     + '<div class="pixoo-preview-cell"><img id="pixoo-preview-cropped"><div class="caption">Cropped</div></div>'
     + '<div class="pixoo-preview-cell"><img id="pixoo-preview-final" class="pixelated"><div class="caption">Final (native size)</div></div>'
     + '<div class="pixoo-preview-cell"><img id="pixoo-preview-upscaled" class="pixelated"><div class="caption">Final (enlarged)</div></div>'
-    + '</div>'
+    + '</div><div id="pixoo-studio"></div>'
     + '</details></div>';
 }
 
-function runPixooPreview() {
+function renderPixooStudio(d, settings) {
+  var studio = document.getElementById('pixoo-studio');
+  if (!d.profiles) return;
+  var mode = settings.pixoo16_profile || 'legacy';
+  var selected = mode === 'auto' ? d.best : mode;
+  var controls = document.createElement('div');
+  controls.className = 'row-inline';
+  function button(label, fn, disabled) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn small secondary';
+    b.textContent = label;
+    b.disabled = disabled;
+    b.onclick = fn;
+    controls.appendChild(b);
+  }
+  var grid = document.createElement('div');
+  grid.className = 'pixoo-profiles';
+  var note = document.createElement('p');
+  note.className = 'field-help';
+  note.textContent = '16×16 · Select a profile to preview. Scores estimate readability (0–100). '
+    + 'Pin saves only this exact image for this device on its next render. '
+    + 'Save below changes the default for all images.'
+    + (d.pinned ? ' A pinned image currently takes priority.' : '')
+    + (d.can_pin ? '' : ' Set a device IP and enable the cache to pin.');
+  Object.keys(d.profiles).sort(function(a,b) { return d.scores[b] - d.scores[a]; })
+    .forEach(function(name) {
+      var card = document.createElement('button');
+      card.type = 'button';
+      card.setAttribute('aria-pressed', String(name === selected));
+      card.onclick = function() { onDetailFieldChange('pixoo16_profile', name); };
+      var image = document.createElement('img');
+      image.src = 'data:image/png;base64,' + d.profiles[name];
+      image.alt = '';
+      var score = document.createElement('small');
+      score.textContent = (name === d.best ? 'Auto · ' : '') + d.scores[name].toFixed(1);
+      card.append(image, name.replace(/_/g, ' '), score);
+      grid.appendChild(card);
+    });
+  button('Auto', function() { onDetailFieldChange('pixoo16_profile', 'auto'); }, mode === 'auto');
+  button('Pin this preview', function() { runPixooPreview('pin'); }, !d.can_pin);
+  button('Remove pin', function() { runPixooPreview('reset'); }, !d.pinned);
+  var toggle = document.createElement('label');
+  var check = document.createElement('input');
+  check.type = 'checkbox';
+  check.checked = pixooLed;
+  check.onchange = function() {
+    pixooLed = check.checked;
+    grid.classList.toggle('led', pixooLed);
+  };
+  grid.classList.toggle('led', pixooLed);
+  toggle.append(check, ' LED simulation');
+  controls.appendChild(toggle);
+  studio.append(note, controls, grid);
+}
+
+var pixooLed = true;
+var pixooRequest = 0;
+function runPixooPreview(action) {
+  var requestId = ++pixooRequest;
+  document.getElementById('pixoo-studio').replaceChildren();
   var fileInput = document.getElementById('pixoo-preview-file');
   var errorEl = document.getElementById('pixoo-preview-error');
   var gridEl = document.getElementById('pixoo-preview-grid');
@@ -759,13 +826,16 @@ function runPixooPreview() {
   var form = new FormData();
   form.append('file', file);
   form.append('settings', JSON.stringify(settings));
+  form.append('action', action || 'preview');
 
   errorEl.className = 'test-result show'; errorEl.textContent = 'Generating…';
   gridEl.style.display = 'none';
   apiFetch('/api/preview/pixoo', { method: 'POST', headers: CSRF_HEADERS, body: form })
     .then(function(r) { return r.json(); })
     .then(function(d) {
+      if (requestId !== pixooRequest || !gridEl.isConnected) return;
       if (!d.ok) { errorEl.className = 'test-result show fail'; errorEl.textContent = d.error || 'Preview failed.'; return; }
+      renderPixooStudio(d, settings);
       document.getElementById('pixoo-preview-original').src = 'data:image/png;base64,' + d.original;
       document.getElementById('pixoo-preview-cropped').src = 'data:image/png;base64,' + d.cropped;
       document.getElementById('pixoo-preview-final').src = 'data:image/png;base64,' + d.final;
@@ -773,7 +843,10 @@ function runPixooPreview() {
       errorEl.className = 'test-result'; errorEl.textContent = '';
       gridEl.style.display = 'grid';
     })
-    .catch(function() { errorEl.className = 'test-result show fail'; errorEl.textContent = 'Request failed.'; });
+    .catch(function() {
+      if (requestId !== pixooRequest) return;
+      errorEl.className = 'test-result show fail'; errorEl.textContent = 'Request failed.';
+    });
 }
 
 // theme_group_editor: auto_rotate.presets bespoke editor - a toggle-button

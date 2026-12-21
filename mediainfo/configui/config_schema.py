@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 import pydantic
 
+from mediainfo.imaging.pixoo16 import MODES
 from mediainfo.config import (
     ENRICHER_CONFIG_TYPES,
     IDLE_CONFIG_TYPES,
@@ -613,6 +614,7 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "position": ["bottom", "top"],
     "level": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
     "source": ["pexels", "pixabay"],
+    "pixoo16_profile": list(MODES),
     "crop_strategy": ["automatic", "center", "poster_top"],
     "fit": ["contain", "cover"],
     "dithering": ["none", "ordered", "floyd_steinberg"],
@@ -712,6 +714,7 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.esp_display.keep_first_image": "Keep the first cover shown for a track (usually the speaker's own, e.g. Sonos') until the track changes, instead of switching to a cover found online and rotating between images.",
     "outputs.pixoo.size": "64 for the Pixoo64 (most common), 16 for the 16×16 Pixel Art LED Frame.",
     "outputs.pixoo.screen_off_hours": "Turn the panel off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
+    "outputs.pixoo.pixoo16_profile": "16×16 only. Auto ranks eight profiles. Automatic crop follows the subject with any new profile. Legacy retains the original processing.",
     "outputs.pixoo.crop_strategy": 'How to pick the square crop before downscaling. "automatic" biases toward the top third for portrait sources (posters/covers) and centers otherwise.',
     "outputs.pixoo.palette_size": "Number of colours in the final image's palette. Lower (8-16) gives bolder pixel-art blocks; higher (24-32) allows subtler gradients.",
     "outputs.pixoo.dithering": '"none" gives bold, clean colour blocks (recommended for small displays). "ordered" is subtler; "floyd_steinberg" is heavier and can look noisy at 16×16.',

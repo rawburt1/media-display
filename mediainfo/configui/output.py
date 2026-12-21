@@ -56,7 +56,8 @@ from PIL import Image, UnidentifiedImageError
 import mediainfo.outputs
 from mediainfo.app_services import AppServices
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
-from mediainfo.cache import CacheTier, ImageCache, flatten_transparency
+from mediainfo.imaging.pixoo16 import MODES, compare, pin_path
+from mediainfo.cache import _atomic_save, CacheTier, ImageCache, flatten_transparency
 from mediainfo.config import (
     ENRICHER_CONFIG_TYPES,
     IDLE_CONFIG_TYPES,
@@ -806,8 +807,14 @@ class ConfigUiOutput(Output):
                 return jsonify({"ok": False, "error": "An image file is required"}), 400
 
             try:
-                original = flatten_transparency(Image.open(io.BytesIO(file.read())))
-            except (UnidentifiedImageError, OSError):
+                data = file.read(12 * 1024 * 1024 + 1)
+                if len(data) > 12 * 1024 * 1024:
+                    return jsonify(ok=False, error="Image exceeds 12 MiB"), 413
+                with Image.open(io.BytesIO(data)) as uploaded:
+                    if uploaded.width * uploaded.height > 16_000_000:
+                        return jsonify(ok=False, error="Image exceeds 16 megapixels"), 413
+                    original = flatten_transparency(uploaded)
+            except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
                 return jsonify({"ok": False, "error": "Could not read that image"}), 400
 
             settings = request.form.get("settings")
@@ -818,7 +825,17 @@ class ConfigUiOutput(Output):
                 except ValueError:
                     return jsonify({"ok": False, "error": "Invalid settings"}), 400
 
-            size = int(opts.get("size", 64))
+            try:
+                if not isinstance(opts, dict):
+                    raise ValueError
+                size = int(opts.get("size", 64))
+                palette = int(opts.get("palette_size", 24))
+                logo_area = float(opts.get("max_logo_area_percent", 25))
+                mode = opts.get("pixoo16_profile", "legacy")
+                if not 1 <= size <= 256 or not 2 <= palette <= 256 or mode not in MODES:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                return jsonify(ok=False, error="Invalid display settings"), 400
             crop_strategy = opts.get("crop_strategy", "automatic")
 
             text_cleaned, _decision = maybe_remove_text(
@@ -829,30 +846,65 @@ class ConfigUiOutput(Output):
                 remove_small_text=bool(opts.get("remove_small_text", True)),
                 preserve_large_logos=bool(opts.get("preserve_large_logos", True)),
                 removal_method=opts.get("text_removal_method", "inpaint"),
-                max_logo_area_percent=float(opts.get("max_logo_area_percent", 25.0)),
+                max_logo_area_percent=logo_area,
                 crop_strategy=crop_strategy,
             )
-            cropped = _crop_square(text_cleaned, crop_strategy)
-            final = prepare_led_image(
-                text_cleaned,
-                size=size,
+            options: dict[str, Any] = dict(
                 crop_strategy=crop_strategy,
-                palette_size=int(opts.get("palette_size", 24)),
+                palette_size=palette,
                 dithering=opts.get("dithering", "none"),
                 contrast_boost=opts.get("contrast_boost", "medium"),
                 saturation_boost=opts.get("saturation_boost", "medium"),
                 dark_image_boost=bool(opts.get("dark_image_boost", True)),
                 pixel_art_mode=bool(opts.get("pixel_art_mode", True)),
             )
-            upscaled = final.resize((512, 512), Image.Resampling.NEAREST)
 
             def _png_b64(image: Image.Image) -> str:
                 buf = io.BytesIO()
                 image.save(buf, format="PNG")
                 return base64.b64encode(buf.getvalue()).decode("ascii")
 
+            extra = {}
+            comparison = compare(text_cleaned, **options) if size == 16 else None
+            if comparison and mode != "legacy":
+                cropped = comparison.crop
+                final = comparison.frames[comparison.best if mode == "auto" else mode]
+            else:
+                cropped = _crop_square(text_cleaned, crop_strategy)
+                final = prepare_led_image(text_cleaned, size=size, **options)
+
+            action = request.form.get("action", "preview")
+            if comparison:
+                ip = str(opts.get("ip") or "").strip()
+                pin = None
+                if self._cache is not None and ip:
+                    pin = pin_path(self._cache.cache_dir, ip, data)
+                if action != "preview":
+                    if pin is None or action not in ("pin", "reset"):
+                        return jsonify(ok=False, error="Check the device IP and cache"), 400
+                    try:
+                        if action == "pin":
+                            pin.parent.mkdir(exist_ok=True)
+                            _atomic_save(final, pin, format="PNG")
+                        else:
+                            pin.unlink(missing_ok=True)
+                    except OSError:
+                        return jsonify(ok=False, error="Could not update saved image"), 500
+                extra = dict(
+                    profiles={k: _png_b64(v) for k, v in comparison.frames.items()},
+                    scores=comparison.scores,
+                    best=comparison.best,
+                    can_pin=pin is not None,
+                    pinned=pin is not None and pin.is_file(),
+                )
+                original.thumbnail((512, 512))
+                cropped.thumbnail((512, 512))
+            elif action != "preview":
+                return jsonify(ok=False, error="Only 16×16 supports pins"), 400
+            upscaled = final.resize((512, 512), Image.Resampling.NEAREST)
             return jsonify(
                 {
+                    **extra,
                     "ok": True,
                     "original": _png_b64(original),
                     "cropped": _png_b64(cropped),

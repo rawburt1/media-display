@@ -342,3 +342,18 @@ body.nav-open #sidebar {
   display: flex; position: fixed; z-index: 30; top: 0; left: 0; height: 100vh; width: 78vw; max-width: 280px;
   box-shadow: 2px 0 24px rgba(0,0,0,0.4);
 }
+
+.pixoo-profiles {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px; margin-top: 16px;
+}
+.pixoo-profiles button {
+  background: var(--chip-bg); border: 2px solid var(--border); border-radius: 12px;
+  color: var(--bright); padding: 10px; text-transform: capitalize; cursor: pointer;
+}
+.pixoo-profiles button:hover, .pixoo-profiles button[aria-pressed=true] { border-color: var(--link); }
+.pixoo-profiles small { display: block; color: var(--muted); font: 12px var(--font-mono); margin-top: 5px; }
+.pixoo-profiles img { display: block; width: 100%; image-rendering: pixelated; margin-bottom: 10px; }
+.pixoo-profiles.led img {
+  mask: radial-gradient(circle closest-side, #000 84%, transparent 98%) 0 0 / 6.25% 6.25%;
+}

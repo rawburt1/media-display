@@ -601,6 +601,9 @@ outputs:
   #   enabled: true
   #   ip: 192.168.1.32
   #   size: 16
+  #   pixoo16_profile: auto       # legacy (default), auto, classic_pixel, retro_arcade,
+  #                               # posterize, silhouette, pop_art, minimalist, neon, game_boy
+  #   # In new profiles automatic crop uses local contrast and background colour.
   #   crop_strategy: automatic    # automatic | center | poster_top
   #   palette_size: 24            # fewer = bolder colour blocks (try 8-16 for 16x16)
   #   dithering: none             # none | ordered | floyd_steinberg
