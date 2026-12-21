@@ -306,6 +306,46 @@ inline comments.
   status, generated from the config dataclasses
   (`scripts/generate_config_reference.py`).
 
+### Pixoo 16×16 artwork over Wi-Fi
+
+For a panel supporting the existing Divoom HTTP commands, set these fields
+on its own Pixoo instance under `outputs` (replace the example address):
+
+```yaml
+outputs:
+  pixoo:
+    enabled: true
+    ip: 192.168.1.32
+    size: 16
+    pixoo16_profile: auto
+    crop_strategy: automatic
+    palette_size: 12
+    dithering: none
+```
+
+The default `legacy` keeps existing settings working. Other sizes ignore the
+profile. With `auto`, the renderer compares `classic_pixel`, `retro_arcade`,
+`posterize`, `silhouette`, `pop_art`, `minimalist`, `neon` and `game_boy`
+locally. Any of those names also works as a fixed profile. Auto preserves
+native 16×16 pixel art, even above the palette limit. Otherwise it balances
+contrast, neighbouring colour differences, isolated pixels, colour fidelity
+and edge preservation. Scores are estimates and ties favour the first profile.
+Automatic cropping uses border colour and local contrast to locate prominent
+regions, with up to 2× zoom. Busy backgrounds can fool it. Choose `center`
+or `poster_top` for a fixed composition.
+
+Open **Displays → Divoom Pixoo → LED preview**, set size 16 and upload a
+cover (up to 12 MiB and 16 megapixels). Compare eight previews, toggle LED
+spacing, and adjust contrast, saturation or palette in Advanced settings.
+Click a profile or Auto to preview it. **Save** changes the device default
+after restart. **Pin this preview** immediately stores the rendered 16×16 PNG
+for that image and IP under `pixoo16-pins/` in the cache directory. It takes
+priority on the next render, including in legacy mode. Upload the same file
+and select **Remove pin** to revert. Keep this directory on a persistent
+volume. Pins match source bytes after the cache's JPEG normalization, so
+use the processed file for outputs with upstream transforms. Preview and
+pinning do not send a test frame to the panel.
+
 ## Extending
 
 See [docs/extending.md](docs/extending.md) for adding a new

@@ -74,6 +74,8 @@ class PixooConfig(_OutputFilterMixin):
     # "poster_top" always biases toward the top (a no-op for
     # landscape/square sources). See mediainfo/led_image.py.
     crop_strategy: str = "automatic"
+    # Opt in per 16x16 device. Other sizes always use the existing renderer.
+    pixoo16_profile: str = "legacy"
     # Number of colours in the final LED image's palette. Lower = bolder,
     # more "pixel art" blocks of colour; higher = more subtle gradients.
     palette_size: int = 24

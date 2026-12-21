@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Callable, Hashable
+from typing import Any, Callable, Hashable
 
 import requests
 from flask import Blueprint, Response
@@ -29,6 +29,7 @@ from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
 from mediainfo.imaging import small_font, word_clock
 from mediainfo.imaging.colors import dominant_colors
 from mediainfo.imaging.led_image import prepare_led_image
+from mediainfo.imaging.pixoo16 import MODES, compare, pin_path
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs.base import Output
 from mediainfo.imaging.text_removal import maybe_remove_text
@@ -158,6 +159,8 @@ class PixooOutput(Output):
     def __init__(self, config: PixooConfig, cache: ImageCache, http_port: int = 8090):
         self.config = config
         self.cache = cache
+        if config.size == 16 and config.pixoo16_profile not in MODES:
+            raise ValueError(f"Unknown pixoo16_profile: {config.pixoo16_profile}")
         self.http_port = http_port
         # Animations go to the Pixoo64 as a GIF it fetches from the shared
         # HTTP server - only with server_host set (see _play_gif).
@@ -595,6 +598,16 @@ class PixooOutput(Output):
 
     def _led_image(self, image_path: Path, size: int) -> Image.Image:
         """The LED-prepared size x size derivative of image_path (cached)."""
+        if size == self.config.size == 16 and (self.cache.cache_dir / "pixoo16-pins").is_dir():
+            path = pin_path(self.cache.cache_dir, self.config.ip, image_path.read_bytes())
+            try:
+                with Image.open(path) as pin:
+                    if pin.size == (16, 16):
+                        return pin.convert("RGB")
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning("Unreadable Pixoo 16 pin, rendering normally", exc_info=True)
         led_path = self.cache.get_derived_path(
             image_path,
             self._led_cache_key(size),
@@ -788,9 +801,7 @@ class PixooOutput(Output):
             max_logo_area_percent=self.config.max_logo_area_percent,
             crop_strategy=self.config.crop_strategy,
         )
-        final = prepare_led_image(
-            img,
-            size=size,
+        settings: dict[str, Any] = dict(
             crop_strategy=self.config.crop_strategy,
             palette_size=self.config.palette_size,
             dithering=self.config.dithering,
@@ -799,6 +810,12 @@ class PixooOutput(Output):
             dark_image_boost=self.config.dark_image_boost,
             pixel_art_mode=self.config.pixel_art_mode,
         )
+        mode = self.config.pixoo16_profile
+        if size == self.config.size == 16 and mode != "legacy":
+            result = compare(img, **settings)
+            final = result.frames[result.best if mode == "auto" else mode]
+        else:
+            final = prepare_led_image(img, size=size, **settings)
         return final, decision
 
     def _led_cache_key(self, size: int | None = None) -> str:
@@ -824,6 +841,8 @@ class PixooOutput(Output):
             "text_removal_method": self.config.text_removal_method,
             "max_logo_area_percent": self.config.max_logo_area_percent,
         }
+        if (size or self.config.size) == self.config.size == 16:
+            spec["pixoo16_profile"] = self.config.pixoo16_profile
         return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:16]
 
     def _post(self, payload: dict) -> dict:
