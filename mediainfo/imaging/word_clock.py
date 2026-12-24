@@ -340,6 +340,22 @@ def render(
     )
 
 
+def render_digits(
+    at: datetime.time, theme: str = "plain", twelve_hour: bool = False
+) -> Image.Image:
+    """The time as digits for a 16x16 display, too small for words: hours
+    above minutes, in the theme's two text colors on black (the neon glow and
+    brick wall would drown digits this small)."""
+    hour = (at.hour % 12 or 12) if twelve_hour else at.hour
+    dim, main = theme_colors(theme)
+    img = Image.new("RGB", (16, 16))
+    x = (16 - text_width("00")) // 2
+    # Digits start two rows into their glyphs, so these fill rows 0-6 and 9-15.
+    _draw_text(img, f"{hour:02d}", x, -2, main)
+    _draw_text(img, f"{at.minute:02d}", x, 7, dim)
+    return img
+
+
 # One block of text: its (text, dim) lines and the (x, y, width, height)
 # box they are centered in.
 TextBlock = Tuple[Sequence[Tuple[str, bool]], Tuple[int, int, int, int]]

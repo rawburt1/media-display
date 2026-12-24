@@ -186,3 +186,24 @@ def test_font_text_can_keep_the_written_case():
     assert w.font_text("Here Comes the Sun", upper=False) == "Here Comes the Sun"
     assert w.font_text("Björk & Sigur Rós", upper=False) == "Björk + Sigur Ros"
     assert w.fit_text("Ett litet ord", 3, upper=False) == ["Ett litet", "ord"]
+
+
+def test_render_digits_fits_16x16_and_follows_theme_and_12h():
+    import datetime
+
+    from mediainfo.imaging import word_clock
+
+    at = datetime.time(18, 5)
+    img = word_clock.render_digits(at)
+    assert img.size == (16, 16)
+    dim, main = word_clock.theme_colors("plain")
+    # Hours in the main color on rows 0-6, minutes dimmer on rows 9-15.
+    assert {c for _, c in img.crop((0, 0, 16, 7)).getcolors()} == {main, (0, 0, 0)}
+    assert {c for _, c in img.crop((0, 9, 16, 16)).getcolors()} == {dim, (0, 0, 0)}
+    assert img.crop((0, 7, 16, 9)).getbbox() is None
+    six = word_clock.render_digits(datetime.time(6, 5))
+    assert word_clock.render_digits(at, twelve_hour=True).tobytes() == six.tobytes()
+    noon = word_clock.render_digits(datetime.time(12, 0))
+    midnight = word_clock.render_digits(datetime.time(0, 0), twelve_hour=True)
+    assert midnight.tobytes() == noon.tobytes()
+    assert word_clock.render_digits(at, "neon").tobytes() != img.tobytes()

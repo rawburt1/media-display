@@ -183,7 +183,11 @@ class PixooOutput(Output):
                 "outputs.pixoo clock_only needs a 64x64 Pixoo (size %d) - ignoring it",
                 config.size,
             )
-        self._clock_enabled = (config.idle_clock or self._clock_only) and config.size >= 64
+        # The 16x16 frame has no room for words: idle_clock shows digits there.
+        self._digit_clock = config.size == 16
+        self._clock_enabled = (config.idle_clock or self._clock_only) and (
+            config.size >= 64 or self._digit_clock
+        )
         # Seconds each of artwork / word clock while something plays; 0 = off.
         self._alternate_seconds = max(0, config.playing_clock_alternate_seconds)
         if self._alternate_seconds and config.size < 64:
@@ -195,7 +199,7 @@ class PixooOutput(Output):
             self._alternate_seconds = 0
         if config.idle_clock and not self._clock_enabled:
             logger.warning(
-                "outputs.pixoo idle_clock needs a 64x64 Pixoo (size %d) - ignoring it",
+                "outputs.pixoo idle_clock needs a 64x64 or 16x16 Pixoo (size %d) - ignoring it",
                 config.size,
             )
         self._alternate_types = set(config.playing_clock_alternate_media_types or [])
@@ -271,7 +275,7 @@ class PixooOutput(Output):
         # Showing the word clock right now (idle), and what it last drew -
         # on_schedule_tick() redraws only when the reading changes.
         self._clock_showing = False
-        self._clock_drawn: word_clock.Reading | None = None
+        self._clock_drawn: Hashable = None
         self._clock_failing = False
         # The playing item's frame: a callable giving (stamp, image), where
         # the stamp changes when the frame should be redrawn (the minute,
@@ -382,17 +386,25 @@ class PixooOutput(Output):
         self._art_drawn = stamp
 
     def _show_clock(self) -> None:
-        """Draw the word clock if its reading changed since the last draw."""
+        """Draw the clock if its reading changed since the last draw."""
         self._clock_showing = True
         self._art_drawn = _NOT_DRAWN
-        reading, image = word_clock.render_now(
-            self._clock_phrase,
-            self.config.size,
-            theme=self._clock_theme,
-            twelve_hour=self.config.idle_clock_12h,
-            header_case=self._header_case,
-            time_case=self._time_case,
-        )
+        reading: Hashable
+        if self._digit_clock:
+            now = self._now()
+            reading = datetime.time(now.hour, now.minute)
+            image = word_clock.render_digits(
+                reading, self._clock_theme, twelve_hour=self.config.idle_clock_12h
+            )
+        else:
+            reading, image = word_clock.render_now(
+                self._clock_phrase,
+                self.config.size,
+                theme=self._clock_theme,
+                twelve_hour=self.config.idle_clock_12h,
+                header_case=self._header_case,
+                time_case=self._time_case,
+            )
         if reading == self._clock_drawn:
             return
         self._send_image(image)

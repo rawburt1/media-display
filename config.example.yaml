@@ -554,9 +554,10 @@ outputs:
     #   final LED-prepped image here after each update - handy for visual
     #   QA of the crop/palette/dithering settings below without needing
     #   the physical device in front of you. Off by default.
-    # idle_clock: true          # Pixoo64 only: show the Swedish word clock
+    # idle_clock: true          # show the Swedish word clock
     #   ("KLOCKAN ÄR / FEM I HALV / TRE", same reading as /ordklocka) while
-    #   nothing is playing, instead of idle wallpapers. Off by default.
+    #   nothing is playing, instead of idle wallpapers. With size: 16 the
+    #   time is shown as digits, hours above minutes. Off by default.
     # idle_clock_phrase: tjugo  # tjugo ("tjugo över tre") | halv ("tio i halv tre")
     # idle_clock_theme: plain   # plain (warm white on black) | neon (glowing tubes)
     # idle_clock_12h: false     # true: 12-hour clock, the afternoon reads classic

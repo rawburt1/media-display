@@ -475,7 +475,7 @@ Sends the current artwork to a Divoom Pixoo LED matrix display.
 | `preserve_large_logos` | bool | `True` |  |  | Keep large titles/logos that remain legible at the final LED size instead of removing them. |
 | `text_removal_method` | str | `'inpaint'` |  |  | "inpaint" gives the best reconstruction; "soft_fill" needs no extra dependency; "crop_preference" nudges the crop to avoid text instead of editing pixels. One of: inpaint, soft_fill, crop_preference. |
 | `max_logo_area_percent` | float | `25.0` |  |  | A detected text region larger than this is treated as too big to be a normal logo and left alone. |
-| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen. Pixoo64 only. |
+| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen. The Pixoo 16×16 shows the time as digits instead. |
 | `idle_clock_phrase` | str | `'tjugo'` |  |  | "tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre". One of: tjugo, halv. |
 | `idle_clock_theme` | str | `'plain'` |  |  | "plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon. One of: plain, neon. |
 | `idle_clock_12h` | bool | `False` |  |  | Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem"). |

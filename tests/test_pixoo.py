@@ -555,9 +555,33 @@ def test_idle_clock_tick_survives_an_unreachable_pixoo(tmp_path):
     assert output._clock_drawn is None  # retried on the next tick
 
 
-def test_idle_clock_is_ignored_on_the_16x16_frame(tmp_path):
+def test_idle_clock_shows_digits_on_the_16x16_frame(tmp_path):
+    from mediainfo.imaging import word_clock
+
     output = PixooOutput(_config(idle_clock=True, size=16), _cache(tmp_path))
+    output._now = lambda: datetime.datetime(2026, 1, 1, 18, 5, 10)
+    expected = word_clock.render_digits(datetime.time(18, 5)).tobytes()
+    assert _sent_frames(output, output.on_idle) == [expected]
+    # Redrawn when the minute changes, not before.
+    output._now = lambda: datetime.datetime(2026, 1, 1, 18, 5, 50)
+    assert _sent_frames(output, output.on_schedule_tick) == []
+    output._now = lambda: datetime.datetime(2026, 1, 1, 18, 6)
+    assert len(_sent_frames(output, output.on_schedule_tick)) == 1
+    # Real artwork takes over again.
+    img_path = _save_image(tmp_path / "art.jpg")
+    assert len(_sent_frames(output, lambda: output.update(_now_playing(), _artwork(), img_path)))
+    assert not output._clock_showing
+    assert _sent_frames(output, output.on_schedule_tick) == []
+
+
+def test_16x16_frame_stays_black_on_idle_without_idle_clock(tmp_path):
+    output = PixooOutput(_config(size=16), _cache(tmp_path))
     assert _sent_frames(output, output.on_idle) == [bytes(16 * 16 * 3)]
+
+
+def test_idle_clock_is_ignored_on_other_small_sizes(tmp_path):
+    output = PixooOutput(_config(idle_clock=True, size=32), _cache(tmp_path))
+    assert _sent_frames(output, output.on_idle) == [bytes(32 * 32 * 3)]
 
 
 def test_unknown_idle_clock_phrase_falls_back_to_tjugo(tmp_path):
