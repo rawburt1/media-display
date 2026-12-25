@@ -5,8 +5,11 @@ lyrics - see the module's own docstring."""
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from mediainfo.cache import ImageCache
 from mediainfo.config import MediaDataConfig, MediaDataRefreshConfig
@@ -35,11 +38,11 @@ def _store(
 
 def _wait_for_background_refresh(store, timeout=2.0):
     """Block until every in-flight _background_refresh() thread started
-    by `store` has finished (see MediaDataStore._refresh_in_progress) -
+    by `store` has finished (see MediaDataStore._in_flight) -
     used by tests that need to observe a stale-refresh's result, since
     it's no longer applied synchronously before _resolve_artwork returns."""
     deadline = time.monotonic() + timeout
-    while store._refresh_in_progress:
+    while store._in_flight:
         if time.monotonic() > deadline:
             raise AssertionError("background refresh did not finish in time")
         time.sleep(0.005)
@@ -454,6 +457,162 @@ def test_resolve_artwork_with_max_age_none_never_refetches_once_present(tmp_path
 
     fetch_fn.assert_not_called()
     assert result.read_bytes() == b"old-bytes"
+
+
+# ---------------------------------------------------------------------------
+# Concurrent fetches
+# ---------------------------------------------------------------------------
+
+
+class _BlockedFetch:
+    """A fetch_fn that reports when it is called and then waits."""
+
+    def __init__(self, result=(b"slow", "tmdb")):
+        self.result = result
+        self.calls = 0
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self):
+        self.calls += 1
+        self.entered.set()
+        assert self.release.wait(5)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.fixture
+def pool():
+    with ThreadPoolExecutor(4) as executor:
+        yield executor
+
+
+def _wait_until_waiting(future, count):
+    """Until `count` callers are blocked on the in-flight fetch."""
+    deadline = time.monotonic() + 3
+    while len(future._condition._waiters) + len(future._waiters) < count:
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_blocked_fetch_does_not_delay_another_album(tmp_path, pool, force):
+    store = _store(tmp_path)
+    slow_dir, local_dir = store.album_dir("A", "Slow", 2000), store.album_dir("B", "Local", 2001)
+    if force:
+        _seed_stale_entry(store, slow_dir, "albumart.jpg", "albumart", days_old=1)
+    _seed_stale_entry(store, local_dir, "albumart.jpg", "albumart", days_old=1)
+    slow = _BlockedFetch()
+    first = pool.submit(
+        store._resolve_artwork, slow_dir, "albumart.jpg", "albumart", 180, slow, force
+    )
+    try:
+        assert slow.entered.wait(3)
+        local = pool.submit(
+            store._resolve_artwork, local_dir, "albumart.jpg", "albumart", 180, MagicMock()
+        )
+        assert local.result(timeout=2).read_bytes() == b"old-bytes"
+        # Nor does it delay a first fetch for something else.
+        other = pool.submit(
+            store._resolve_artwork, local_dir, "back.jpg", "back", 180, lambda: (b"new", "x")
+        )
+        assert other.result(timeout=2).read_bytes() == b"new"
+        if force:
+            # The old picture stays available while it is being replaced.
+            same = pool.submit(
+                store._resolve_artwork, slow_dir, "albumart.jpg", "albumart", 180, MagicMock()
+            )
+            assert same.result(timeout=2).read_bytes() == b"old-bytes"
+        assert not first.done()
+    finally:
+        slow.release.set()
+    assert first.result(timeout=3).read_bytes() == b"slow"
+    assert not store._in_flight
+
+
+@pytest.mark.parametrize("result", [(b"slow", "tmdb"), None, RuntimeError("boom")])
+def test_simultaneous_misses_share_one_fetch_and_a_later_call_retries(tmp_path, pool, result):
+    store = _store(tmp_path)
+    item_dir = store.movie_dir("Alien", 1979)
+    path = item_dir / "poster.jpg"
+    slow = _BlockedFetch(result)
+    calls = [pool.submit(store._resolve_artwork, item_dir, "poster.jpg", "poster", 180, slow)]
+    try:
+        assert slow.entered.wait(3)
+        calls += [
+            pool.submit(store._resolve_artwork, item_dir, "poster.jpg", "poster", 180, slow)
+            for _ in range(2)
+        ]
+        _wait_until_waiting(store._in_flight[path], 2)
+    finally:
+        slow.release.set()
+    for call in calls:
+        if isinstance(result, Exception):
+            with pytest.raises(RuntimeError, match="boom"):
+                call.result(timeout=3)
+        else:
+            assert call.result(timeout=3) == (path if result else None)
+    assert slow.calls == 1
+    assert not store._in_flight
+
+    again = MagicMock(return_value=(b"second", "tmdb"))
+    assert store._resolve_artwork(item_dir, "poster.jpg", "poster", 180, again) == path
+    assert again.called is (result != (b"slow", "tmdb"))
+
+
+def test_overlapping_fetches_in_one_directory_keep_both_entries(tmp_path, pool):
+    store = _store(tmp_path)
+    item_dir = store.album_dir("Artist", "Album", 2000)
+    art, lyrics = _BlockedFetch((b"art", "musicbrainz")), _BlockedFetch((b"words", "lrclib"))
+    first = pool.submit(store._resolve_artwork, item_dir, "albumart.jpg", "albumart", 180, art)
+    second = pool.submit(store._resolve_track_lyrics, item_dir, "Song.lrc", "Song", lyrics)
+    try:
+        assert art.entered.wait(3) and lyrics.entered.wait(3)
+    finally:
+        art.release.set()
+        lyrics.release.set()
+    assert first.result(timeout=3).read_bytes() == b"art"
+    assert second.result(timeout=3).read_bytes() == b"words"
+    metadata = store._read_metadata(item_dir)
+    assert metadata["artwork"]["albumart"]["source"] == "musicbrainz"
+    assert metadata["tracks"]["Song"]["lyrics"]["source"] == "lrclib"
+
+
+def test_forced_refresh_during_a_background_refresh_fetches_again_and_wins(tmp_path, pool):
+    store = _store(tmp_path)
+    item_dir = store.movie_dir("Alien", 1979)
+    path = item_dir / "poster.jpg"
+    _seed_stale_entry(store, item_dir, "poster.jpg", "poster", days_old=200)
+    background = _BlockedFetch((b"background", "tmdb"))
+    store._resolve_artwork(item_dir, "poster.jpg", "poster", 180, background)
+    forced_fetch = MagicMock(return_value=(b"forced", "tmdb"))
+    try:
+        assert background.entered.wait(3)
+        forced = pool.submit(
+            store._resolve_artwork, item_dir, "poster.jpg", "poster", 180, forced_fetch, True
+        )
+        _wait_until_waiting(store._in_flight[path], 1)
+        forced_fetch.assert_not_called()
+    finally:
+        background.release.set()
+    assert forced.result(timeout=3) == path
+    forced_fetch.assert_called_once()
+    assert path.read_bytes() == b"forced"
+    assert not store._in_flight
+
+
+def test_refresh_can_be_retried_when_its_thread_could_not_start(tmp_path):
+    store = _store(tmp_path)
+    item_dir = store.movie_dir("Alien", 1979)
+    _seed_stale_entry(store, item_dir, "poster.jpg", "poster", days_old=200)
+    with patch("threading.Thread.start", side_effect=RuntimeError("no threads")):
+        with pytest.raises(RuntimeError, match="no threads"):
+            store._resolve_artwork(item_dir, "poster.jpg", "poster", 180, MagicMock())
+    fetch = MagicMock(return_value=(b"new", "tmdb"))
+    path = store._resolve_artwork(item_dir, "poster.jpg", "poster", 180, fetch)
+    _wait_for_background_refresh(store)
+    assert path.read_bytes() == b"new"
 
 
 # ---------------------------------------------------------------------------

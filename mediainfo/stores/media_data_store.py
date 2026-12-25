@@ -33,6 +33,7 @@ see docs/adr/0002-media-data-store-layout.md.
 
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import json
 import logging
@@ -41,6 +42,7 @@ import shutil
 import tempfile
 import threading
 import time
+from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -109,6 +111,8 @@ class MediaDataStore:
         # insurance against a lost update if this store is ever called
         # concurrently (matches the pattern already used by
         # mediainfo.stores.artwork_overrides.ArtworkOverrideStore).
+        # Never held during a fetch or while waiting for one, so a slow
+        # source can't delay content that is already on disk.
         self._lock = threading.Lock()
         # Used by _download_bytes() to actually fetch resolved artwork URLs
         # (reusing ImageCache's existing minimum-size filtering, JPEG
@@ -140,11 +144,9 @@ class MediaDataStore:
         # Short-lived memoization for _cached_lookup() - see
         # _LOOKUP_CACHE_SECONDS.
         self._lookup_cache: Dict[tuple, Tuple[float, Any]] = {}
-        # Artwork/lyrics file Paths with a background refresh currently in
-        # flight (see _resolve_content's stale-but-present branch) - guards
-        # against starting a second background fetch for the same file
-        # while one is already running.
-        self._refresh_in_progress: set = set()
+        # Artwork/lyrics file Paths being fetched right now, with the result
+        # that callers wanting the same file wait for. Guarded by _lock.
+        self._in_flight: Dict[Path, Future[Optional[Path]]] = {}
         # self-gates maybe_evict_by_size() - see _EVICTION_CHECK_INTERVAL_SECONDS.
         self._last_eviction_check: Optional[float] = None
         self.max_disk_bytes = config.max_disk_mb * 1024 * 1024 if config.max_disk_mb else None
@@ -238,7 +240,8 @@ class MediaDataStore:
         working with.
 
         - Missing entirely: always calls fetch_fn(); returns the new path
-          on success, None if fetch_fn found nothing.
+          on success, None if fetch_fn found nothing. Simultaneous callers
+          share one fetch, including its exception; a later call retries.
         - Present and not stale (or config.refresh.enabled is False):
           returns the local path immediately, without calling fetch_fn().
         - Present but stale (and not forced): fetch_fn() runs on a
@@ -251,70 +254,105 @@ class MediaDataStore:
           regardless of freshness/config.refresh.enabled): calls
           fetch_fn() synchronously, since that API's caller
           (_was_updated_by) wants to know whether the fetch found
-          something new right now, not eventually in the background.
+          something new right now, not eventually in the background. A
+          fetch already running for the file may predate the request, so
+          it is waited for and then followed by a new one.
         """
         path = item_dir / filename
-        with self._lock:
-            metadata = self._read_metadata(item_dir)
-            entry = get_entry(metadata)
-
-            if path.exists():
-                if not force:
+        while True:
+            with self._lock:
+                running = self._in_flight.get(path)
+                if path.exists() and not force:
                     # Bump mtime on every serve, not just a fresh fetch -
                     # evict_by_size()'s LRU eviction needs a real
                     # last-used signal (M2 in
                     # docs/architecture-usability-review-2026-07.md).
                     path.touch()
-                    if not self.config.refresh.enabled:
+                    if running is not None or not self.config.refresh.enabled:
                         return path
+                    entry = get_entry(self._read_metadata(item_dir))
                     if not self._is_stale(entry or {}, max_age_days):
                         return path
+                    background = True
+                else:
+                    background = False
+                if running is None:
+                    future: Future[Optional[Path]] = Future()
+                    self._in_flight[path] = future
+                    break
+            if not force:
+                return running.result()
+            concurrent.futures.wait([running])
 
-                    # Stale and not forced: serve the existing file
-                    # immediately, refreshing in the background so a
-                    # slow/hung source lookup never blocks the caller.
-                    # Skip starting a second refresh if one for this
-                    # exact file is already in flight.
-                    if path not in self._refresh_in_progress:
-                        self._refresh_in_progress.add(path)
-                        threading.Thread(
-                            target=self._background_refresh,
-                            args=(item_dir, filename, path, get_entry, set_entry, fetch_fn),
-                            daemon=True,
-                            name=f"mediadata-refresh-{filename}",
-                        ).start()
-                    return path
+        if background:
+            # Stale and not forced: serve the existing file immediately,
+            # refreshing in the background so a slow/hung source lookup
+            # never blocks the caller.
+            try:
+                threading.Thread(
+                    target=self._background_refresh,
+                    args=(item_dir, filename, get_entry, set_entry, fetch_fn, future),
+                    daemon=True,
+                    name=f"mediadata-refresh-{filename}",
+                ).start()
+            except BaseException as exc:
+                self._finish(path, future, error=exc)
+                raise
+            return path
 
-                # force=True: synchronous - see docstring above.
-                result = fetch_fn()
-                now = self._now_iso()
-                if entry is None:
-                    entry = {
-                        "path": filename,
-                        "source": "",
-                        "last_checked": now,
-                        "last_updated": now,
-                    }
-                entry["last_checked"] = now
-                if result is not None:
-                    content, source = result
-                    self._atomic_write_bytes(path, content)
-                    entry["source"] = source
-                    entry["last_updated"] = now
-                set_entry(metadata, entry)
-                self._write_metadata(item_dir, metadata)
-                return path
+        # Missing entirely (always attempt a fetch, regardless of
+        # config.refresh.enabled - that flag only gates re-checking
+        # something we already have) or force=True.
+        try:
+            saved = self._save(item_dir, filename, get_entry, set_entry, fetch_fn())
+        except BaseException as exc:
+            self._finish(path, future, error=exc)
+            raise
+        self._finish(path, future, saved)
+        return saved
 
-            # Missing entirely - always attempt a fetch, regardless of
-            # config.refresh.enabled (that flag only gates re-checking
-            # something we already have, not the first fetch).
-            result = fetch_fn()
-            if result is None:
+    def _finish(
+        self,
+        path: Path,
+        future: Future[Optional[Path]],
+        result: Optional[Path] = None,
+        error: Optional[BaseException] = None,
+    ) -> None:
+        """Release `path` and hand the outcome to everyone waiting for it."""
+        with self._lock:
+            del self._in_flight[path]
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def _save(
+        self,
+        item_dir: Path,
+        filename: str,
+        get_entry: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+        set_entry: Callable[[Dict[str, Any], Dict[str, Any]], None],
+        result: FetchResult,
+    ) -> Optional[Path]:
+        """Store a finished fetch; returns the file's path, or None if there
+        is still no such file. Reads metadata.json afresh, since other
+        content in the same directory may have been saved meanwhile."""
+        path = item_dir / filename
+        with self._lock:
+            exists = path.exists()
+            if result is None and not exists:
                 return None
-            content, source = result
-            self._atomic_write_bytes(path, content)
+            metadata = self._read_metadata(item_dir)
             now = self._now_iso()
-            entry = {"path": filename, "source": source, "last_checked": now, "last_updated": now}
+            entry = get_entry(metadata) if exists else None
+            if entry is None:
+                entry = {"path": filename, "source": "", "last_checked": now, "last_updated": now}
+            entry["last_checked"] = now
+            if result is not None:
+                content, source = result
+                self._atomic_write_bytes(path, content)
+                entry["source"] = source
+                entry["last_updated"] = now
             set_entry(metadata, entry)
             self._write_metadata(item_dir, metadata)
             return path
@@ -323,49 +361,30 @@ class MediaDataStore:
         self,
         item_dir: Path,
         filename: str,
-        path: Path,
         get_entry: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
         set_entry: Callable[[Dict[str, Any], Dict[str, Any]], None],
         fetch_fn: Callable[[], FetchResult],
+        future: Future[Optional[Path]],
     ) -> None:
         """Runs fetch_fn() off the caller's thread for _resolve_content's
-        stale-but-present branch, then applies the same metadata/bytes
-        update the synchronous force=True path applies inline. The
-        try/except here is a safety net for running unsupervised on a
-        bare daemon thread - every real _fetch_* implementation already
-        catches its own errors and returns None, but this must never let
-        an unexpected exception go unlogged."""
+        stale-but-present branch. The try/except here is a safety net for
+        running unsupervised on a bare daemon thread - every real _fetch_*
+        implementation already catches its own errors and returns None, but
+        this must never let an unexpected exception go unlogged."""
+        path = item_dir / filename
+        saved = None
         try:
-            result = fetch_fn()
-        except Exception:
-            logger.exception("MediaDataStore: background refresh failed for %s", path)
-            result = None
-
-        with self._lock:
             try:
-                metadata = self._read_metadata(item_dir)
-                entry = get_entry(metadata)
-                now = self._now_iso()
-                if entry is None:
-                    entry = {
-                        "path": filename,
-                        "source": "",
-                        "last_checked": now,
-                        "last_updated": now,
-                    }
-                entry["last_checked"] = now
-                if result is not None:
-                    content, source = result
-                    self._atomic_write_bytes(path, content)
-                    entry["source"] = source
-                    entry["last_updated"] = now
-                set_entry(metadata, entry)
-                self._write_metadata(item_dir, metadata)
+                result = fetch_fn()
             except Exception:
-                logger.exception("MediaDataStore: could not save refreshed %s", path)
-            finally:
-                # Always, or this file would never be refreshed again.
-                self._refresh_in_progress.discard(path)
+                logger.exception("MediaDataStore: background refresh failed for %s", path)
+                result = None
+            saved = self._save(item_dir, filename, get_entry, set_entry, result)
+        except Exception:
+            logger.exception("MediaDataStore: could not save refreshed %s", path)
+        finally:
+            # Always, or this file would never be refreshed again.
+            self._finish(path, future, saved)
 
     def _resolve_artwork(
         self,
