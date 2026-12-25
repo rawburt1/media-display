@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from mediainfo.config import OUTPUT_CONFIG_TYPES, Config
+from mediainfo.config.migrations import split_pixoo16
 from mediainfo.config_backup import backup_config_file, list_backups, restore_backup
 from mediainfo.config_error_translator import friendly_config_error
 from mediainfo.web_auth import hash_password
@@ -102,6 +103,9 @@ class ConfigStore:
             data = _read_config(self.config_path)
 
         section = data.get("outputs") or {}
+        # Show (and in save_form, write) old `pixoo` entries with `size: 16`
+        # where they belong now.
+        split_pixoo16(section)
         result: Dict[str, List[Dict[str, Any]]] = {}
         secrets_set: Dict[str, bool] = {}
         for type_name, cls in OUTPUT_CONFIG_TYPES.items():
@@ -212,6 +216,10 @@ class ConfigStore:
             self._merge_single_instance_fields(data, values)
 
             changed_output_types: Set[str] = set()
+            if not {"pixoo", "pixoo16"}.isdisjoint(outputs):
+                # The posted instances are numbered as get_output_instances()
+                # showed them.
+                split_pixoo16(data.get("outputs"))
             for type_name, instances in outputs.items():
                 if type_name not in OUTPUT_CONFIG_TYPES:
                     continue

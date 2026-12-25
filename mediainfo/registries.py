@@ -64,6 +64,7 @@ OUTPUT_CLASSES: dict[str, Union[str, type]] = {
     "mqtt": "mediainfo.outputs.mqtt.MqttOutput",
     "nest_hub": "mediainfo.outputs.nest_hub.NestHubOutput",
     "pixoo": "mediainfo.outputs.pixoo.PixooOutput",
+    "pixoo16": "mediainfo.outputs.pixoo.Pixoo16Output",
     "themes": "mediainfo.outputs.themes.ThemesOutput",
     "ulanzi": "mediainfo.outputs.ulanzi.UlanziOutput",
     "video": "mediainfo.outputs.video.VideoOutput",
@@ -103,6 +104,7 @@ OUTPUT_EXTRA_ARGS = {
     # Plus the shared server's port, for the URL the Pixoo64 fetches its
     # animations from (see PixooOutput._play_gif()).
     "pixoo": lambda config, config_path, cache: (cache, config.http.port),
+    "pixoo16": lambda config, config_path, cache: (cache,),
     # Themes get the shared ImageCache the same way every other output
     # does - via on_new_item(now_playing, cache), not the constructor
     # (mirrors info/web's own image-path resolution: the orchestrator
@@ -191,6 +193,7 @@ OUTPUT_DETAIL_FIELDS: dict = {
     "mqtt": ["label", "host", "port", "topic"],
     "nest_hub": ["label", "device_ip"],
     "pixoo": ["label", "ip"],
+    "pixoo16": ["label", "ip"],
     "themes": ["label"],
     "ulanzi": ["label", "device_ip"],
     "video": ["label"],

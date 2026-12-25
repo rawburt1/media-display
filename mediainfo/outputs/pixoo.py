@@ -1,12 +1,13 @@
 """Pixoo output: pushes artwork to a Divoom Pixoo over its local HTTP API.
 
-Supports any Pixoo display size — configure `size: 64` for the Pixoo64
-(default) or `size: 16` for the Pixoo 16×16 Pixel Art LED Frame.
+PixooOutput (`outputs.pixoo`) is the Pixoo64; Pixoo16Output
+(`outputs.pixoo16`) is the Pixoo 16×16 Pixel Art LED Frame.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import functools
 import hashlib
@@ -24,7 +25,7 @@ from flask import Blueprint, Response
 from PIL import Image
 
 from mediainfo.cache import ImageCache
-from mediainfo.config import PixooConfig
+from mediainfo.config import Pixoo16Config, PixooConfig
 from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
 from mediainfo.imaging import small_font, word_clock
 from mediainfo.imaging.colors import dominant_colors
@@ -151,7 +152,7 @@ class PixooOutput(Output):
     prefer_source_cover = True
     clear_missing_artwork = True
     retry_delivery = True
-    config_class = PixooConfig
+    config_class: type | None = PixooConfig
     # The LED matrix is too small/low-fidelity to make an unrelated artist
     # bio photo (Wikipedia, Last.fm) worth showing — only show album art.
     music_album_art_only = True
@@ -266,7 +267,8 @@ class PixooOutput(Output):
         self._clock_theme = config.idle_clock_theme
         if self._clock_theme not in word_clock.THEMES:
             logger.warning(
-                "outputs.pixoo.idle_clock_theme %r is not one of %s - using %r",
+                "outputs.%s.idle_clock_theme %r is not one of %s - using %r",
+                self.name,
                 self._clock_theme,
                 ", ".join(word_clock.THEMES),
                 word_clock.THEMES[0],
@@ -513,6 +515,10 @@ class PixooOutput(Output):
         display, with the Pixoo's own scrolling texts on top (any earlier
         ones are cleared)."""
         frames, speed = image if isinstance(image, tuple) else ([image], 1000)
+        size = self.config.size
+        if any(frame.size != (size, size) for frame in frames):
+            # Never send these: a 64x64 frame makes a 16x16 Pixoo hang and reboot.
+            raise ValueError(f"Pixoo {self.config.ip} frames must be {size}x{size}")
         if preview and self.config.preview_path:
             _save_preview(frames[0], Path(self.config.preview_path))
         if len(frames) > 1 and self.serves_http:
@@ -871,6 +877,18 @@ class PixooOutput(Output):
         if code not in (0, "0"):
             raise OSError(f"Pixoo rejected {payload['Command']} (error_code={code})")
         return reply
+
+
+class Pixoo16Output(PixooOutput):
+    """The Pixoo 16x16: the same device protocol, but its own config section
+    with only the settings that work on it."""
+
+    name = "pixoo16"
+    config_class = Pixoo16Config
+
+    def __init__(self, config: Pixoo16Config, cache: ImageCache):
+        settings = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)}
+        super().__init__(PixooConfig(size=16, **settings), cache)
 
 
 def _text_colors(cover: Image.Image) -> tuple[tuple[int, int, int], tuple[int, int, int]]:

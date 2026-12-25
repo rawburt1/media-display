@@ -43,14 +43,12 @@ class _OutputFilterMixin:
     label: str = ""
 
 
-@pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))
-class PixooConfig(_OutputFilterMixin):
+@dataclasses.dataclass
+class _PixooSharedConfig(_OutputFilterMixin):
+    """Settings that mean the same on every Divoom Pixoo, whatever its size."""
+
     enabled: bool = False
     ip: str = ""
-    # LED matrix size in pixels.  64 for the Pixoo64 (default); 16 for the
-    # Pixoo 16×16 Pixel Art LED Frame.  Affects both the image sent to the
-    # device and the PicWidth field in the API payload.
-    size: int = 64
     # Optional image transforms applied before the image is sent to the
     # display.  See config.example.yaml for the full list of available
     # transforms and their parameters.
@@ -74,8 +72,6 @@ class PixooConfig(_OutputFilterMixin):
     # "poster_top" always biases toward the top (a no-op for
     # landscape/square sources). See mediainfo/led_image.py.
     crop_strategy: str = "automatic"
-    # Opt in per 16x16 device. Other sizes always use the existing renderer.
-    pixoo16_profile: str = "legacy"
     # Number of colours in the final LED image's palette. Lower = bolder,
     # more "pixel art" blocks of colour; higher = more subtle gradients.
     palette_size: int = 24
@@ -132,15 +128,27 @@ class PixooConfig(_OutputFilterMixin):
     # The 16x16 frame shows digits instead, hours above minutes (theme and
     # 12h below apply, phrase and letter case don't). Off by default.
     idle_clock: bool = False
-    # How the clock says :20 and :40 - "tjugo" ("tjugo över tre", "tjugo
-    # i fyra") or "halv" ("tio i halv fyra", "tio över halv fyra").
-    idle_clock_phrase: str = "tjugo"
     # How the clock looks: "plain" (warm white letters on black) or "neon"
     # (glowing pink and cyan tubes on a dark brick wall, like /ordklocka/neon).
     idle_clock_theme: str = "plain"
     # Read the afternoon the classic way too ("fem i halv tre" at 14:25)
     # instead of digitally ("fjorton tjugofem").
     idle_clock_12h: bool = False
+
+
+@pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))
+class PixooConfig(_PixooSharedConfig):
+    """`outputs.pixoo`: the Divoom Pixoo64."""
+
+    # LED matrix size in pixels. The 16x16 Pixoo has its own section, see
+    # Pixoo16Config; `size: 16` here is still accepted, and is moved there
+    # by config_version 4 (see migrations.py).
+    size: int = 64
+    # Only for `size: 16` entries that haven't been moved to pixoo16.
+    pixoo16_profile: str = "legacy"
+    # How the clock says :20 and :40 - "tjugo" ("tjugo över tre", "tjugo
+    # i fyra") or "halv" ("tio i halv fyra", "tio över halv fyra").
+    idle_clock_phrase: str = "tjugo"
     # Letter case of the Pixoo word clock, separately for "Klockan är" and
     # the time: "upper" (default, "KLOCKAN ÄR" / "FEM I HALV TRE") or
     # "sentence" (only the first letter capital: "Klockan är" / "Fem i
@@ -201,6 +209,17 @@ class PixooConfig(_OutputFilterMixin):
     # fast, so scrolling can move one pixel at a time. Empty: animations
     # are pushed frame by frame, slower and with coarser scrolling steps.
     server_host: str = ""
+
+
+@pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))
+class Pixoo16Config(_PixooSharedConfig):
+    """`outputs.pixoo16`: the Divoom Pixoo 16x16. Only what works on a screen
+    that small - no word clock, music layouts or animations."""
+
+    # How artwork is redrawn as 16x16 pixel art: "legacy" (default, the
+    # same processing as the Pixoo64), "auto" (picks the best profile per
+    # image) or one fixed profile - see mediainfo/imaging/pixoo16.py.
+    pixoo16_profile: str = "legacy"
 
 
 @pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))
@@ -495,6 +514,7 @@ OUTPUT_CONFIG_TYPES: dict[str, type] = {
     "mqtt": MqttConfig,
     "nest_hub": NestHubConfig,
     "pixoo": PixooConfig,
+    "pixoo16": Pixoo16Config,
     "themes": ThemesConfig,
     "ulanzi": UlanziConfig,
     "video": VideoOutputConfig,

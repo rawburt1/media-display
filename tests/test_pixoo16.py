@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,11 +12,13 @@ from flask import Flask
 from PIL import Image, ImageDraw
 
 from mediainfo.cache import ImageCache
-from mediainfo.config import ConfigUiConfig, PixooConfig
+from mediainfo.config import Config, ConfigUiConfig, Pixoo16Config, PixooConfig
+from mediainfo.configui.config_schema import _build_schema
+from mediainfo.configui.config_store import ConfigStore
 from mediainfo.configui.output import ConfigUiOutput
-from mediainfo.imaging.pixoo16 import PROFILES, compare, subject_crop
+from mediainfo.imaging.pixoo16 import PROFILES, _remove_specks, compare, subject_crop
 from mediainfo.models import Artwork, NowPlaying
-from mediainfo.outputs.pixoo import PixooOutput
+from mediainfo.outputs.pixoo import Pixoo16Output, PixooOutput
 
 
 def cover():
@@ -41,13 +44,42 @@ def test_native_pixel_art_survives_auto():
 def test_scores_and_palette():
     result = compare(cover(), palette_size=8)
     assert set(result.frames) == set(PROFILES) == set(result.scores)
-    assert len({f.tobytes() for f in result.frames.values()}) == 8
+    assert len({f.tobytes() for f in result.frames.values()}) == len(PROFILES)
     for frame in result.frames.values():
         assert frame.size == (16, 16) and frame.mode == "RGB"
         assert len(frame.getcolors()) <= 8
     assert len(result.frames["game_boy"].getcolors()) <= 4
     assert result.scores[result.best] == max(result.scores.values())
     assert result.scores == compare(cover(), palette_size=8).scores
+
+
+def test_icon_is_bold_and_free_of_specks():
+    image = Image.effect_noise((160, 160), 20).convert("RGB")  # a grainy mid-grey photo
+    ImageDraw.Draw(image).rectangle((40, 40, 119, 119), fill=(200, 60, 40))
+    icon = compare(image, crop_strategy="center", palette_size=24).frames["icon"]
+    assert len(icon.getcolors()) <= 8
+    # The square stays one solid block with sharp edges.
+    square = icon.crop((4, 4, 12, 12)).getcolors()
+    assert len(square) == 1
+    r, g, b = square[0][1]
+    assert r > 180 and r > 2 * max(g, b)
+    assert icon.getpixel((3, 8)) != square[0][1] != icon.getpixel((12, 8))
+
+
+def test_specks_go_but_contrasting_details_stay():
+    image = Image.new("RGB", (16, 16), (100, 100, 100))
+    image.putpixel((4, 4), (130, 100, 100))
+    image.putpixel((10, 10), (255, 255, 255))
+    cleaned = _remove_specks(image)
+    assert cleaned.getpixel((4, 4)) == (100, 100, 100)
+    assert cleaned.getpixel((10, 10)) == (255, 255, 255)
+
+
+def test_wrong_frame_size_is_never_sent(tmp_path):
+    output = PixooOutput(PixooConfig(ip="device", size=16), ImageCache(tmp_path))
+    with patch.object(output, "_post", return_value={}) as post, pytest.raises(ValueError):
+        output._send_image(Image.new("RGB", (64, 64)))
+    post.assert_not_called()
 
 
 def test_cache_partition(tmp_path):
@@ -91,7 +123,7 @@ def test_preview_matches_wifi_payload(studio, mode):
     data = preview(mode).get_json()
     assert data["final"] == data["profiles"][data["best"] if mode == "auto" else mode]
     pixels = Image.open(io.BytesIO(base64.b64decode(data["final"]))).tobytes()
-    output = PixooOutput(PixooConfig(ip="device", size=16, pixoo16_profile=mode), cache)
+    output = Pixoo16Output(Pixoo16Config(ip="device", pixoo16_profile=mode), cache)
     with patch.object(output, "_post", return_value={}) as post:
         output.update(
             NowPlaying(source="kodi", media_type="music", title="Test"),
@@ -121,3 +153,62 @@ def test_pin_and_reset_override_cached_render(studio):
     assert not preview("auto", "reset").get_json()["pinned"]
     assert pixels("device") == before
     assert preview("bad").status_code == 400
+
+
+def test_pixoo16_output_matches_the_old_size_16_entry(tmp_path):
+    settings = dict(ip="device", label="Desk", palette_size=8, allow_sources=["kodi"])
+    old = PixooOutput(PixooConfig(size=16, **settings), ImageCache(tmp_path))
+    new = Pixoo16Output(Pixoo16Config(**settings), ImageCache(tmp_path))
+    assert new.name == "pixoo16"
+    assert new.config == old.config
+    assert new._led_cache_key() == old._led_cache_key()
+    assert not new.serves_http
+
+
+def test_form_shows_only_settings_that_apply():
+    outputs = _build_schema()["outputs"]
+    big, small = ({f["name"]: f for f in outputs[t]} for t in ("pixoo", "pixoo16"))
+    assert not {"size", "pixoo16_profile"} & set(big)
+    assert not {"size", "music_layout", "clock_only", "server_host"} & set(small)
+    assert "digits" in small["idle_clock"]["help"]
+    assert small["pixoo16_profile"]["essential"] and small["palette_size"]["help"]
+
+
+def test_saving_moves_an_old_entry_in_config_yaml(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """\
+config_version: 3
+outputs:
+  pixoo:
+  # The big one
+  - enabled: true
+    ip: 10.0.0.1
+    size: 64
+  - enabled: true
+    # The small one
+    ip: 10.0.0.2
+    size: 16
+    music_layout: full
+    transforms: [grayscale]
+  web:
+    enabled: true  # keep
+"""
+    )
+    store = ConfigStore(path, threading.Lock())
+    shown, _ = store.get_output_instances()
+    assert [i["ip"] for i in shown["pixoo"]] == ["10.0.0.1"]
+    assert [i["ip"] for i in shown["pixoo16"]] == ["10.0.0.2"]
+
+    # Saving something else leaves the file's Pixoo entries as they are.
+    assert store.save_form({"general.poll_interval_seconds": 7}, {})[0] is None
+    assert "size: 16" in path.read_text()
+
+    shown["pixoo16"][0]["palette_size"] = 8
+    assert store.save_form({}, {"pixoo16": shown["pixoo16"]})[0] is None
+    text = path.read_text()
+    assert "size: 16" not in text and "# The big one" in text and "# keep" in text
+    outputs = Config.load(path).outputs
+    assert [c.ip for c in outputs["pixoo"]] == ["10.0.0.1"]
+    (small,) = outputs["pixoo16"]
+    assert (small.ip, small.palette_size, small.transforms) == ("10.0.0.2", 8, ["grayscale"])

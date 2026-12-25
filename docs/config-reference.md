@@ -450,15 +450,14 @@ Casts the current artwork to a Google Nest Hub or other Cast-compatible display.
 | `device_ip` | str | `''` | ✓ |  | The device's IP address on your network. |
 | `server_host` | str | `''` | ✓ |  |  |
 
-### Outputs → Divoom Pixoo
+### Outputs → Divoom Pixoo64
 
-Sends the current artwork to a Divoom Pixoo LED matrix display.
+Sends the current artwork to a Divoom Pixoo64, the 64×64 LED display.
 
 | Field | Type | Default | Required | Secret | Help |
 |---|---|---|---|---|---|
 | `enabled` | bool | `False` |  |  | Turn this on to start using it. |
 | `ip` | str | `''` | ✓ |  | The device's IP address on your network. |
-| `size` | int | `64` |  |  | 64 for the Pixoo64 (most common), 16 for the 16×16 Pixel Art LED Frame. |
 | `preview_path` | str | `''` |  |  |  |
 | `screen_off_hours` | str | `''` |  |  | Turn the panel off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on. |
 | `brightness_schedule` | list | `[]` |  |  |  |
@@ -475,10 +474,10 @@ Sends the current artwork to a Divoom Pixoo LED matrix display.
 | `preserve_large_logos` | bool | `True` |  |  | Keep large titles/logos that remain legible at the final LED size instead of removing them. |
 | `text_removal_method` | str | `'inpaint'` |  |  | "inpaint" gives the best reconstruction; "soft_fill" needs no extra dependency; "crop_preference" nudges the crop to avoid text instead of editing pixels. One of: inpaint, soft_fill, crop_preference. |
 | `max_logo_area_percent` | float | `25.0` |  |  | A detected text region larger than this is treated as too big to be a normal logo and left alone. |
-| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen. The Pixoo 16×16 shows the time as digits instead. |
-| `idle_clock_phrase` | str | `'tjugo'` |  |  | "tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre". One of: tjugo, halv. |
+| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen. |
 | `idle_clock_theme` | str | `'plain'` |  |  | "plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon. One of: plain, neon. |
 | `idle_clock_12h` | bool | `False` |  |  | Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem"). |
+| `idle_clock_phrase` | str | `'tjugo'` |  |  | "tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre". One of: tjugo, halv. |
 | `idle_clock_header_case` | str | `'upper'` |  |  | How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är"). One of: upper, sentence. |
 | `idle_clock_time_case` | str | `'upper'` |  |  | How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre"). One of: upper, sentence. |
 | `playing_clock_alternate_seconds` | int | `0` |  |  | While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only. |
@@ -490,6 +489,35 @@ Sends the current artwork to a Divoom Pixoo LED matrix display.
 | `music_text_case` | str | `'upper'` |  |  | How the split, banner and slides music layouts write artist and title: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun"). The caption layout always uses capitals. One of: upper, written. |
 | `music_text_font` | str | `'clock'` |  |  | Which letters the split music layout uses for artist and title: the word clock's (with the theme's glow; the Pixoo's own text only scrolls names too long to fit) or always the Pixoo's own text (every character shown, still when it fits, scrolling when not). One of: clock, pixoo. |
 | `server_host` | str | `''` |  |  | This computer's address on your home network (e.g. 192.168.1.40), Pixoo64 only. When set, the Pixoo fetches animations (scrolling titles, the slides layout) by itself as one GIF: they start much faster and long titles scroll smoothly. Leave empty to send animations picture by picture. |
+
+### Outputs → Divoom Pixoo 16×16
+
+Sends the current artwork, redrawn as pixel art, to a Divoom Pixoo 16×16 LED display.
+
+| Field | Type | Default | Required | Secret | Help |
+|---|---|---|---|---|---|
+| `enabled` | bool | `False` |  |  | Turn this on to start using it. |
+| `ip` | str | `''` | ✓ |  | The device's IP address on your network. |
+| `preview_path` | str | `''` |  |  |  |
+| `screen_off_hours` | str | `''` |  |  | Turn the panel off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on. |
+| `brightness_schedule` | list | `[]` |  |  |  |
+| `crop_strategy` | str | `'automatic'` |  |  | How to pick the square crop. "automatic" follows the subject, or with the legacy profile biases toward the top third of tall images. One of: automatic, center, poster_top. |
+| `palette_size` | int | `24` |  |  | Number of colours in the final image's palette. Lower (8-16) gives bolder pixel-art blocks; higher (24-32) allows subtler gradients. |
+| `dithering` | str | `'none'` |  |  | "none" gives bold, clean colour blocks (recommended for small displays). "ordered" is subtler; "floyd_steinberg" is heavier and can look noisy at 16×16. One of: none, ordered, floyd_steinberg. |
+| `contrast_boost` | str | `'medium'` |  |  | Contrast applied before downscaling, so colours stay punchy at low resolution. One of: off, low, medium, high. |
+| `saturation_boost` | str | `'medium'` |  |  | Saturation applied before downscaling. One of: off, low, medium, high. |
+| `dark_image_boost` | bool | `True` |  |  | Lift brightness on naturally dark artwork so it isn't mostly black on the LEDs. |
+| `pixel_art_mode` | bool | `True` |  |  | Downsample in two stages for crisp, intentional pixel blocks instead of a single blurrier resize. |
+| `text_detection_enabled` | bool | `False` |  |  | Detect and remove small poster/cover text (credits, subtitles) before downscaling. Requires text_detection_model_path. |
+| `text_detection_model_path` | str | `''` |  |  | Path to a frozen_east_text_detection.pb file (OpenCV's EAST text detector) - not bundled, you'll need to provide your own. |
+| `remove_small_text` | bool | `True` |  |  | Remove small, non-essential detected text (credits, subtitles, track listings). |
+| `preserve_large_logos` | bool | `True` |  |  | Keep large titles/logos that remain legible at the final LED size instead of removing them. |
+| `text_removal_method` | str | `'inpaint'` |  |  | "inpaint" gives the best reconstruction; "soft_fill" needs no extra dependency; "crop_preference" nudges the crop to avoid text instead of editing pixels. One of: inpaint, soft_fill, crop_preference. |
+| `max_logo_area_percent` | float | `25.0` |  |  | A detected text region larger than this is treated as too big to be a normal logo and left alone. |
+| `idle_clock` | bool | `False` |  |  | Show the time as digits, hours above minutes, while nothing is playing - instead of idle wallpapers or a black screen. |
+| `idle_clock_theme` | str | `'plain'` |  |  | The digits' colors: "plain" is warm white, "neon" is pink and cyan. One of: plain, neon. |
+| `idle_clock_12h` | bool | `False` |  |  | Use a 12-hour clock. |
+| `pixoo16_profile` | str | `'legacy'` |  |  | How covers are redrawn as pixel art. Auto ranks nine profiles for each image. Icon follows common advice for 16×16 icons: few colours, strong contrast, no stray pixels. Legacy uses the same processing as the Pixoo64. One of: legacy, auto, classic_pixel, retro_arcade, posterize, silhouette, pop_art, minimalist, neon, game_boy, icon. |
 
 ### Outputs → Display Themes
 

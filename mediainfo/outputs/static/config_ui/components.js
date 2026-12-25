@@ -605,7 +605,7 @@ function renderComponentDetailBody() {
   if (c.id === 'sources.appletv') {
     html += '<div class="card" style="margin-top:14px;">' + renderAppletvPairing() + '</div>';
   }
-  if (c.id === 'outputs.pixoo') {
+  if (c.id === 'outputs.pixoo' || c.id === 'outputs.pixoo16') {
     html += renderPixooPreview();
   }
 
@@ -727,7 +727,7 @@ function appletvPairReset() {
 }
 
 // ---------------------------------------------------------------------
-// Pixoo LED preview - shown only on the pixoo output's detail page (see
+// Pixoo LED preview - shown only on the pixoo/pixoo16 outputs' detail pages (see
 // renderComponentDetailBody() above), for whichever instance the instance
 // picker currently has selected. Ported from the classic shell's
 // renderPixooPreview()/runPixooPreview(), using
@@ -822,7 +822,9 @@ function runPixooPreview(action) {
     errorEl.className = 'test-result show fail'; errorEl.textContent = 'Choose an image first.';
     return;
   }
-  var settings = detailOutputsWorking[detailInstanceIndex];
+  // The form has no size field: it follows from which Pixoo this is.
+  var settings = Object.assign({}, detailOutputsWorking[detailInstanceIndex],
+    { size: detailComponent.id === 'outputs.pixoo16' ? 16 : 64 });
   var form = new FormData();
   form.append('file', file);
   form.append('settings', JSON.stringify(settings));

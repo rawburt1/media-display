@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Changed
+- **The Pixoo 16×16 has its own output type, `outputs.pixoo16`**, and its own
+  page in the config UI, showing only the settings that work on 16×16 pixels.
+  `outputs.pixoo` is now the Pixoo64. `config_version: 4` moves existing
+  `pixoo` entries with `size: 16` automatically, dropping the Pixoo64-only
+  settings they ignored; config.yaml itself is updated the next time a Pixoo
+  is saved in the config UI.
 - **Breaking: one shared HTTP server/port for every Flask-based output**
   (`web`, `config`, `themes`, `info`, `feed`, `video`, `nest_hub`), replacing
   the previous seven independently-configured ports. `web` (the now-playing

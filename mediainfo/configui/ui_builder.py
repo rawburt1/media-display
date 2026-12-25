@@ -62,7 +62,7 @@ _COMMON_SOURCE_TYPES = frozenset({"kodi", "plex", "spotify", "sonos", "homeassis
 _COMMON_ENRICHER_TYPES = frozenset(
     {"musicbrainz", "fanarttv", "tmdb", "thetvdb", "wikipedia", "lrclib"}
 )
-_COMMON_OUTPUT_TYPES = frozenset({"web", "pixoo", "mqtt", "folder"})
+_COMMON_OUTPUT_TYPES = frozenset({"web", "pixoo", "pixoo16", "mqtt", "folder"})
 
 # Human-readable labels for PageLink.name (AppServices.page_links) - a
 # presentation concern, so it lives here rather than in wiring.py (core).

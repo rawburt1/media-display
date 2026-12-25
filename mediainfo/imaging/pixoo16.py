@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageStat
 
 from mediainfo.cache import ImageCache, flatten_transparency
-from mediainfo.imaging.led_image import _crop_square, prepare_led_image
+from mediainfo.imaging.led_image import (
+    _ENHANCEMENT_FACTORS,
+    _crop_square,
+    _maybe_boost_dark_image,
+    prepare_led_image,
+)
 
 PROFILES = (
     "classic_pixel",
@@ -20,7 +26,10 @@ PROFILES = (
     "minimalist",
     "neon",
     "game_boy",
+    "icon",
 )
+# Few enough colours to read as an icon rather than a shrunken photo.
+_ICON_COLORS = 8
 MODES = ("legacy", "auto", *PROFILES)
 
 
@@ -95,6 +104,79 @@ def _styles(base: Image.Image, limit: int) -> dict[str, Image.Image]:
     }
 
 
+def _stretch_contrast(image: Image.Image) -> Image.Image:
+    """Spread the tones towards full black and white, ignoring 2% outliers.
+    One curve for all channels, so hues stay put."""
+    histogram = image.convert("L").histogram()
+    cutoff = sum(histogram) * 0.02
+
+    def edge(levels: range) -> int:
+        seen = 0
+        for level in levels:
+            seen += histogram[level]
+            if seen > cutoff:
+                return level
+        return levels[-1]
+
+    # Limited, so a flat or deliberately dark image isn't blown up into noise.
+    low, high = min(60, edge(range(256))), max(160, edge(range(255, -1, -1)))
+    curve = [max(0, min(255, round((v - low) * 255 / (high - low)))) for v in range(256)]
+    return image.point(curve * 3)
+
+
+def _remove_specks(image: Image.Image) -> Image.Image:
+    """Blend in lone pixels whose colour no neighbour shares. Strongly
+    contrasting ones stay: at this size a single pixel can be an eye."""
+
+    def color(x: int, y: int) -> tuple[int, int, int]:
+        r, g, b = image.getpixel((x, y))  # type: ignore[misc]
+        return int(r), int(g), int(b)
+
+    w, h = image.size
+    result = image.copy()
+    for y in range(h):
+        for x in range(w):
+            own = color(x, y)
+            neighbours = [
+                color(i, j)
+                for j in range(max(0, y - 1), min(h, y + 2))
+                for i in range(max(0, x - 1), min(w, x + 2))
+                if (i, j) != (x, y)
+            ]
+            if own in neighbours:
+                continue
+            common = Counter(neighbours).most_common(1)[0][0]
+            if max(abs(a - b) for a, b in zip(own, common)) < 90:
+                result.putpixel((x, y), common)
+    return result
+
+
+def _icon(crop: Image.Image, limit: int, settings: dict) -> Image.Image:
+    """Drawn like a 16x16 icon: strong light/dark contrast, at most eight
+    colours, and each pixel the most common colour of its area - averaging
+    gives muddy in-between colours, picking a single source pixel gives noise."""
+    image = crop.resize((128, 128), Image.Resampling.BOX)
+    if settings.get("dark_image_boost", True):
+        image = _maybe_boost_dark_image(image)
+    if settings.get("contrast_boost", "medium") != "off":
+        image = _stretch_contrast(image)
+    saturation = _ENHANCEMENT_FACTORS.get(settings.get("saturation_boost", "medium"), 1.3)
+    image = ImageEnhance.Color(image).enhance(saturation)
+    cell = 4
+    detailed = (
+        image.resize((16 * cell, 16 * cell), Image.Resampling.BOX)
+        .quantize(colors=min(limit, _ICON_COLORS), kmeans=4, dither=Image.Dither.NONE)
+        .convert("RGB")
+    )
+    icon = Image.new("RGB", (16, 16))
+    for y in range(16):
+        for x in range(16):
+            box = (x * cell, y * cell, (x + 1) * cell, (y + 1) * cell)
+            colors: list = detailed.crop(box).getcolors() or []
+            icon.putpixel((x, y), max(colors)[1])
+    return _remove_specks(icon)
+
+
 def _score(frame: Image.Image, reference: Image.Image) -> float:
     """Balance contrast and legibility against lost colour, structure and speckle."""
     gray = frame.convert("L")
@@ -157,7 +239,7 @@ def compare(image: Image.Image, **settings) -> Comparison:
     work.thumbnail((256, 256))
     limit = settings["palette_size"] = max(2, min(256, int(settings.get("palette_size", 24))))
     base = image if native else prepare_led_image(work, size=16, **settings)
-    frames = _styles(base, limit)
+    frames = {**_styles(base, limit), "icon": _icon(work, limit, settings)}
     reference = work.resize((16, 16), Image.Resampling.LANCZOS)
     scores = {name: _score(frame, reference) for name, frame in frames.items()}
     best = "classic_pixel" if native else max(scores, key=lambda k: scores[k])

@@ -309,33 +309,34 @@ inline comments.
 ### Pixoo 16×16 artwork over Wi-Fi
 
 For a panel supporting the existing Divoom HTTP commands, set these fields
-on its own Pixoo instance under `outputs` (replace the example address):
+under `outputs.pixoo16`, separate from the Pixoo64's `outputs.pixoo` (replace
+the example address):
 
 ```yaml
 outputs:
-  pixoo:
+  pixoo16:
     enabled: true
     ip: 192.168.1.32
-    size: 16
     pixoo16_profile: auto
     crop_strategy: automatic
     palette_size: 12
     dithering: none
 ```
 
-The default `legacy` keeps existing settings working. Other sizes ignore the
-profile. With `auto`, the renderer compares `classic_pixel`, `retro_arcade`,
-`posterize`, `silhouette`, `pop_art`, `minimalist`, `neon` and `game_boy`
-locally. Any of those names also works as a fixed profile. Auto preserves
+An older `pixoo` entry with `size: 16` is moved to `pixoo16` automatically. The
+default `legacy` keeps its look. With `auto`, the renderer compares `classic_pixel`, `retro_arcade`,
+`posterize`, `silhouette`, `pop_art`, `minimalist`, `neon`, `game_boy`
+and `icon` locally. Any of those names also works as a fixed profile. Auto preserves
 native 16×16 pixel art, even above the palette limit. Otherwise it balances
 contrast, neighbouring colour differences, isolated pixels, colour fidelity
 and edge preservation. Scores are estimates and ties favour the first profile.
+`icon` follows common advice for 16×16 icons: at most eight colours, strong
+light/dark contrast, the dominant colour of each area and no stray pixels.
 Automatic cropping uses border colour and local contrast to locate prominent
 regions, with up to 2× zoom. Busy backgrounds can fool it. Choose `center`
 or `poster_top` for a fixed composition.
 
-Open **Displays → Divoom Pixoo → LED preview**, set size 16 and upload a
-cover (up to 12 MiB and 16 megapixels). Compare eight previews, toggle LED
+Open **Displays → Divoom Pixoo 16×16 → LED preview** and upload a cover (up to 12 MiB and 16 megapixels). Compare nine previews, toggle LED
 spacing, and adjust contrast, saturation or palette in Advanced settings.
 Click a profile or Auto to preview it. **Save** changes the device default
 after restart. **Pin this preview** immediately stores the rendered 16×16 PNG

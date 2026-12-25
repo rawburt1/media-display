@@ -177,6 +177,12 @@ _CHOICE_BUTTON_FIELDS = {
     "music_layout",
 }
 
+# Settings a type still accepts in config.yaml but that the form leaves out:
+# the 16x16 Pixoo has its own type (pixoo16), so these no longer matter here.
+_FORM_EXCLUDED_FIELDS = {
+    ("outputs", "pixoo"): frozenset({"size", "pixoo16_profile"}),
+}
+
 # Friendly names for choice values, per field - shown on buttons instead of
 # the raw value.
 _PIXOO_DISPLAY_LABELS = {
@@ -348,8 +354,12 @@ _TYPE_INFO: Dict[str, Dict[str, Dict[str, str]]] = {
             "description": "Casts the current artwork to a Google Nest Hub or other Cast-compatible display.",
         },
         "pixoo": {
-            "label": "Divoom Pixoo",
-            "description": "Sends the current artwork to a Divoom Pixoo LED matrix display.",
+            "label": "Divoom Pixoo64",
+            "description": "Sends the current artwork to a Divoom Pixoo64, the 64×64 LED display.",
+        },
+        "pixoo16": {
+            "label": "Divoom Pixoo 16×16",
+            "description": "Sends the current artwork, redrawn as pixel art, to a Divoom Pixoo 16×16 LED display.",
         },
         "themes": {
             "label": "Display Themes",
@@ -561,6 +571,8 @@ _ESSENTIAL_FIELD_NAMES = frozenset(
         "music_display",
         "movie_display",
         "episode_display",
+        # The Pixoo 16x16's main choice: how covers become pixel art.
+        "pixoo16_profile",
     }
 )
 
@@ -586,6 +598,7 @@ _REQUIRED_FIELDS: Dict[str, Dict[str, frozenset]] = {
     "outputs": {
         "nest_hub": frozenset({"device_ip", "server_host"}),
         "pixoo": frozenset({"ip"}),
+        "pixoo16": frozenset({"ip"}),
         "ulanzi": frozenset({"device_ip"}),
     },
     "enrichers": {
@@ -712,9 +725,7 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.esp_display.fit": '"contain" shows the whole image with black bars if its shape differs from the screen; "cover" fills the screen and crops the edges.',
     "outputs.esp_display.show_idle_images": "Show idle wallpapers while nothing plays. Leave off to let the display switch its backlight off instead.",
     "outputs.esp_display.keep_first_image": "Keep the first cover shown for a track (usually the speaker's own, e.g. Sonos') until the track changes, instead of switching to a cover found online and rotating between images.",
-    "outputs.pixoo.size": "64 for the Pixoo64 (most common), 16 for the 16×16 Pixel Art LED Frame.",
     "outputs.pixoo.screen_off_hours": "Turn the panel off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
-    "outputs.pixoo.pixoo16_profile": "16×16 only. Auto ranks eight profiles. Automatic crop follows the subject with any new profile. Legacy retains the original processing.",
     "outputs.pixoo.crop_strategy": 'How to pick the square crop before downscaling. "automatic" biases toward the top third for portrait sources (posters/covers) and centers otherwise.',
     "outputs.pixoo.palette_size": "Number of colours in the final image's palette. Lower (8-16) gives bolder pixel-art blocks; higher (24-32) allows subtler gradients.",
     "outputs.pixoo.dithering": '"none" gives bold, clean colour blocks (recommended for small displays). "ordered" is subtler; "floyd_steinberg" is heavier and can look noisy at 16×16.',
@@ -728,7 +739,7 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.preserve_large_logos": "Keep large titles/logos that remain legible at the final LED size instead of removing them.",
     "outputs.pixoo.text_removal_method": '"inpaint" gives the best reconstruction; "soft_fill" needs no extra dependency; "crop_preference" nudges the crop to avoid text instead of editing pixels.',
     "outputs.pixoo.max_logo_area_percent": "A detected text region larger than this is treated as too big to be a normal logo and left alone.",
-    "outputs.pixoo.idle_clock": 'Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen. The Pixoo 16×16 shows the time as digits instead.',
+    "outputs.pixoo.idle_clock": 'Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of idle wallpapers or a black screen.',
     "outputs.pixoo.idle_clock_phrase": '"tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv tre" / "tio över halv tre".',
     "outputs.pixoo.idle_clock_12h": 'Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem").',
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
@@ -790,6 +801,22 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "idle.local.dir": "Each subfolder here is treated as one destination - one is picked at random each refresh.",
     "idle.local.batch_size": "Number of pictures to pick per refresh, from within the chosen destination.",
 }
+
+# The Pixoo 16x16: its own text where it differs, otherwise the Pixoo64's.
+_FIELD_HELP_OVERRIDES.update(
+    {
+        **{
+            key.replace("outputs.pixoo.", "outputs.pixoo16."): text
+            for key, text in _FIELD_HELP_OVERRIDES.items()
+            if key.startswith("outputs.pixoo.")
+        },
+        "outputs.pixoo16.pixoo16_profile": "How covers are redrawn as pixel art. Auto ranks nine profiles for each image. Icon follows common advice for 16×16 icons: few colours, strong contrast, no stray pixels. Legacy uses the same processing as the Pixoo64.",
+        "outputs.pixoo16.crop_strategy": 'How to pick the square crop. "automatic" follows the subject, or with the legacy profile biases toward the top third of tall images.',
+        "outputs.pixoo16.idle_clock": "Show the time as digits, hours above minutes, while nothing is playing - instead of idle wallpapers or a black screen.",
+        "outputs.pixoo16.idle_clock_theme": 'The digits\' colors: "plain" is warm white, "neon" is pink and cyan.',
+        "outputs.pixoo16.idle_clock_12h": "Use a 12-hour clock.",
+    }
+)
 
 # Small set of abbreviations that shouldn't be capitalized like a normal
 # word when turning a field name into a friendly label.
@@ -878,9 +905,12 @@ def _scalar_fields(
     UI instead (the "Content filters" section and the instance-name input,
     respectively).
     """
+    excluded = _FORM_EXCLUDED_FIELDS.get((category or "", type_name or ""), frozenset())
     fields = []
     for f in dataclasses.fields(cls):
         if f.name in _FILTER_FIELD_NAMES or f.name == _LABEL_FIELD_NAME:
+            continue
+        if f.name in excluded:
             continue
         if f.type == "list" and f.name in _SIMPLE_LIST_FIELDS:
             list_default = (

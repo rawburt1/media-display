@@ -1,8 +1,9 @@
 """Tests for mediainfo.config.migrations.migrate_config."""
 
+import copy
 import logging
 
-from mediainfo.config import migrations
+from mediainfo.config import Config, migrations
 from mediainfo.config.migrations import CURRENT_CONFIG_VERSION, migrate_config
 
 
@@ -216,3 +217,59 @@ def test_from_dict_applies_migrations_before_building_config(monkeypatch):
 
     config = Config.from_dict({"config_version": 1, "old_poll_interval_seconds": 42})
     assert config.poll_interval_seconds == 42
+
+
+# ---------------------------------------------------------------------------
+# v3 -> v4: pixoo entries with size 16 become pixoo16
+# ---------------------------------------------------------------------------
+
+
+def test_v3_to_v4_moves_16x16_pixoos_and_keeps_their_settings():
+    big = {"enabled": True, "ip": "a", "size": 64, "music_layout": "split"}
+    small = {
+        "enabled": True,
+        "ip": "b",
+        "size": 16,
+        "pixoo16_profile": "icon",
+        "label": "Desk",
+        "transforms": ["grayscale"],
+        "music_layout": "full",
+        "server_host": "",
+    }
+    raw = {"config_version": 3, "outputs": {"pixoo": [big, small]}}
+    before = copy.deepcopy(raw)
+
+    outputs = migrate_config(raw)["outputs"]
+
+    assert raw == before
+    assert outputs["pixoo"] == [big]
+    assert outputs["pixoo16"] == [
+        {
+            "enabled": True,
+            "ip": "b",
+            "pixoo16_profile": "icon",
+            "label": "Desk",
+            "transforms": ["grayscale"],
+        }
+    ]
+    config = Config.from_dict(raw)
+    assert config.outputs["pixoo16"][0].pixoo16_profile == "icon"
+
+
+def test_v3_to_v4_moves_a_single_entry_next_to_an_existing_one():
+    raw = {
+        "config_version": 3,
+        "outputs": {"pixoo": {"ip": "b", "size": 16}, "pixoo16": {"ip": "a"}},
+    }
+    assert migrate_config(raw)["outputs"] == {"pixoo16": [{"ip": "a"}, {"ip": "b"}]}
+
+
+def test_v3_to_v4_keeps_misspelled_settings_so_they_are_reported():
+    raw = {"config_version": 3, "outputs": {"pixoo": {"size": 16, "palete_size": 8}}}
+    assert migrate_config(raw)["outputs"]["pixoo16"] == [{"palete_size": 8}]
+
+
+def test_v3_to_v4_leaves_other_configs_alone():
+    assert "outputs" not in migrate_config({"config_version": 3})
+    outputs = {"pixoo": {"ip": "a"}, "web": {"enabled": True}}
+    assert migrate_config({"config_version": 3, "outputs": outputs})["outputs"] == outputs

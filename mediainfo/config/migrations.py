@@ -14,16 +14,21 @@ fields in favor of one shared config.http.
 
 v2 -> v3 (see _migrate_v2_to_v3): M1's auth.password is now stored hashed,
 not plaintext.
+
+v3 -> v4 (see _migrate_v3_to_v4): the 16x16 Pixoo got its own output type,
+`pixoo16`.
 """
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import logging
 from typing import Any, Callable, Dict
 
 logger = logging.getLogger(__name__)
 
-CURRENT_CONFIG_VERSION = 3
+CURRENT_CONFIG_VERSION = 4
 
 # Per output type, which of its own fields config_version 2 drops now that
 # every Flask-based output shares one HTTP server (Config.http) instead of
@@ -138,6 +143,51 @@ def _migrate_v2_to_v3(raw: Dict[str, Any]) -> Dict[str, Any]:
     return raw
 
 
+def split_pixoo16(outputs: Any) -> None:
+    """Move every `pixoo` entry with `size: 16` to `pixoo16`, in place,
+    without the Pixoo64-only settings (which a 16x16 Pixoo always ignored).
+    Anything else in the entry is kept, so a misspelled setting is still
+    reported. Does nothing if there is no such entry.
+
+    Also used by the config UI (see ConfigStore), which edits config.yaml as
+    written rather than the migrated copy.
+    """
+    if not isinstance(outputs, dict):
+        return
+    value = outputs.get("pixoo")
+    entries: list = value if isinstance(value, list) else [value]
+    small = [i for i, e in enumerate(entries) if isinstance(e, dict) and str(e.get("size")) == "16"]
+    if not small:
+        return
+
+    # Deferred for the same reason as in _migrate_v2_to_v3.
+    from mediainfo.config.outputs import Pixoo16Config, PixooConfig
+
+    dropped = {f.name for f in dataclasses.fields(PixooConfig)} - {
+        f.name for f in dataclasses.fields(Pixoo16Config)
+    }
+    existing = outputs.get("pixoo16")
+    target = existing if isinstance(existing, list) else [existing] if existing else []
+    for i in small:
+        for key in dropped & set(entries[i]):
+            del entries[i][key]
+        target.append(entries[i])
+    for i in reversed(small):
+        del entries[i]
+    outputs["pixoo16"] = target
+    if not entries:
+        del outputs["pixoo"]
+
+
+def _migrate_v3_to_v4(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """The 16x16 Pixoo is configured under outputs.pixoo16 instead of as
+    outputs.pixoo with `size: 16`."""
+    if "outputs" in raw:
+        raw = {**raw, "outputs": copy.deepcopy(raw["outputs"])}
+        split_pixoo16(raw["outputs"])
+    return raw
+
+
 # Maps "version N" -> a function that takes a raw config dict written at
 # version N and returns the equivalent dict at version N+1. Keep entries in
 # order; migrate_config() walks them starting from whatever version the
@@ -145,6 +195,7 @@ def _migrate_v2_to_v3(raw: Dict[str, Any]) -> Dict[str, Any]:
 _MIGRATIONS: Dict[int, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     1: _migrate_v1_to_v2,
     2: _migrate_v2_to_v3,
+    3: _migrate_v3_to_v4,
 }
 
 

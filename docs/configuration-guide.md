@@ -9,11 +9,12 @@ things to fill in:
 
 ## General settings
 
-- **`config_version`**: schema version of the file, currently `3`. Safe to
+- **`config_version`**: schema version of the file, currently `4`. Safe to
   leave out entirely (an absent version is treated as `1` and migrated
   forward automatically, e.g. dropping the per-output `host`/`port` keys
-  `config_version: 2` removed, and `config_version: 3` hashing a plaintext
-  `auth.password`) - it exists so a future field rename can transparently
+  `config_version: 2` removed, `config_version: 3` hashing a plaintext
+  `auth.password`, and `config_version: 4` moving `pixoo` entries with
+  `size: 16` to `pixoo16`) - it exists so a future field rename can transparently
   upgrade old config.yaml files instead of rejecting them at startup. You
   should never need to set this by hand; just don't remove it if a future
   upgrade adds/bumps it. Note that migration only happens in memory on
@@ -259,6 +260,8 @@ things to fill in:
     trusted local network.
 - **`outputs.pixoo`**: IP address of your Pixoo64 (Divoom app → device
   settings).
+- **`outputs.pixoo16`**: the same for a Pixoo 16×16, with only the settings
+  that apply to that small a screen.
 - **`outputs.web`**: host/port for the local web page. Each browser/screen
   that connects (over the same port) gets its own independent rotation
   through the available images - randomized order, randomized timing -

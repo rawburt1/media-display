@@ -50,6 +50,7 @@ _SELF_HOSTED_OUTPUT_TYPES = {"web", "info", "feed", "video", "config", "esp_disp
 # no explicit port field)).
 _OUTPUT_ADDRESS_FIELDS = {
     "pixoo": ("ip", 80),
+    "pixoo16": ("ip", 80),
     "nest_hub": ("device_ip", 8009),  # Chromecast control port
     "ulanzi": ("device_ip", 80),
 }

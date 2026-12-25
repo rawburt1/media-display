@@ -18,7 +18,7 @@
 # wild today is implicitly version 1. Only ever bump this yourself if a
 # future changelog entry tells you to; mediainfo migrates old versions
 # forward automatically.
-config_version: 3
+config_version: 4
 
 # ---------------------------------------------------------------------------
 # Polling
@@ -543,21 +543,18 @@ outputs:
   #     server_host: 192.168.1.10
   #     label: bedroom
 
-  # Divoom Pixoo — LED pixel display.
-  # Works with the Pixoo64 (64×64, default) and the Pixoo 16×16 Pixel Art
-  # LED Frame.  Set `size: 16` for the smaller display.
+  # Divoom Pixoo64 — 64×64 LED pixel display. The smaller Pixoo 16×16 has its
+  # own section, `pixoo16`, below.
   pixoo:
     enabled: true
     ip: 192.168.1.32
-    size: 64        # 64 for Pixoo64 (default), 16 for Pixoo 16×16
     # preview_path: ./pixoo_preview.png  # save a 512x512 preview of the
     #   final LED-prepped image here after each update - handy for visual
     #   QA of the crop/palette/dithering settings below without needing
     #   the physical device in front of you. Off by default.
     # idle_clock: true          # show the Swedish word clock
     #   ("KLOCKAN ÄR / FEM I HALV / TRE", same reading as /ordklocka) while
-    #   nothing is playing, instead of idle wallpapers. With size: 16 the
-    #   time is shown as digits, hours above minutes. Off by default.
+    #   nothing is playing, instead of idle wallpapers. Off by default.
     # idle_clock_phrase: tjugo  # tjugo ("tjugo över tre") | halv ("tio i halv tre")
     # idle_clock_theme: plain   # plain (warm white on black) | neon (glowing tubes)
     # idle_clock_12h: false     # true: 12-hour clock, the afternoon reads classic
@@ -597,16 +594,12 @@ outputs:
   # LED-preparation settings (optional) — how artwork is cropped, enhanced,
   # and reduced to a small palette before being sent to the display. Shown
   # here with their defaults, which favour bold, readable "pixel art" over a
-  # blurred-down photo, especially on the 16×16 frame.
+  # blurred-down photo.
   # pixoo:
   #   enabled: true
   #   ip: 192.168.1.32
-  #   size: 16
-  #   pixoo16_profile: auto       # legacy (default), auto, classic_pixel, retro_arcade,
-  #                               # posterize, silhouette, pop_art, minimalist, neon, game_boy
-  #   # In new profiles automatic crop uses local contrast and background colour.
   #   crop_strategy: automatic    # automatic | center | poster_top
-  #   palette_size: 24            # fewer = bolder colour blocks (try 8-16 for 16x16)
+  #   palette_size: 24            # fewer = bolder colour blocks
   #   dithering: none             # none | ordered | floyd_steinberg
   #   contrast_boost: medium      # off | low | medium | high
   #   saturation_boost: medium    # off | low | medium | high
@@ -644,6 +637,41 @@ outputs:
   #   - enabled: true
   #     ip: 192.168.1.33
   #     label: Desk
+
+  # Divoom Pixoo 16×16 — the small Pixel Art LED Frame. Only has the settings
+  # that make sense on 16×16 pixels. (A `pixoo` entry with `size: 16` from an
+  # older config is moved here automatically.) Use a YAML list for several.
+  pixoo16:
+    enabled: false
+    ip: 192.168.1.33
+    # How covers are redrawn as pixel art: legacy (default, same processing as
+    # the Pixoo64), auto (picks the best one per image), classic_pixel,
+    # retro_arcade, posterize, silhouette, pop_art, minimalist, neon,
+    # game_boy, icon
+    pixoo16_profile: auto
+    # idle_clock: true          # show the time as digits, hours above minutes,
+    #   while nothing is playing. Off by default.
+    # idle_clock_theme: plain   # plain (warm white) | neon (pink and cyan)
+    # idle_clock_12h: false     # true: 12-hour clock
+    # screen_off_hours: "23:00-07:00"
+    # brightness_schedule: ["07:00-20:00=90", "20:00-23:00=15"]
+    # preview_path: ./pixoo16_preview.png  # save a 512x512 preview here
+    # Artwork processing, same meaning as for the Pixoo64 above:
+    # crop_strategy: automatic  # automatic (follows the subject; not with the
+    #   legacy profile) | center | poster_top
+    # palette_size: 24          # fewer = bolder colour blocks, try 8-16
+    # dithering: none           # none | ordered | floyd_steinberg
+    # contrast_boost: medium    # off | low | medium | high
+    # saturation_boost: medium  # off | low | medium | high
+    # dark_image_boost: true
+    # pixel_art_mode: true
+    # Text removal, needs an EAST model file (see the Pixoo64 above):
+    # text_detection_enabled: false
+    # text_detection_model_path: /path/to/frozen_east_text_detection.pb
+    # remove_small_text: true
+    # preserve_large_logos: true
+    # text_removal_method: inpaint
+    # max_logo_area_percent: 25
 
   # ---------------------------------------------------------------------------
   # Per-output content filters (optional, applies to every output type)
