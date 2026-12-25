@@ -115,11 +115,19 @@ def settled(orch, source, polls):
     # A no-op that waits its turn behind whatever each worker is doing.
     for worker in orch._workers.values():
         done = threading.Event()
-        worker.schedule = done.set
-        with worker._condition:
-            worker._tick, worker.schedule = worker.schedule, None
-            worker._condition.notify()
-        assert done.wait(3)
+
+        def reached(worker=worker, done=done):
+            # The poll loop's flush() may replace a waiting tick, so ask again
+            # until one has run. A real tick already waiting still runs first.
+            with worker._condition:
+                if worker._tick is None:
+                    worker._tick = done.set
+                elif worker._tick != done.set:
+                    worker._tick = lambda tick=worker._tick: (tick(), done.set())
+                worker._condition.notify()
+            return done.wait(0.05)
+
+        eventually(reached)
 
 
 def test_song_disappears_and_returns_at_once_and_film_is_untouched(run, picture):
