@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A slow download into the unified media data cache no longer delays pictures
   and lyrics that are already saved, and simultaneous requests for the same
   file share one download.
+- The web and themes outputs now end their rotation threads on shutdown, before
+  the themes output removes its temporary files. An unexpected error no longer
+  stops theme rotation for good.
 - With Pixoo text removal on, the image cache could return the metadata file
   instead of the image.
 - A failed write while refreshing the unified media data cache no longer

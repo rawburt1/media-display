@@ -10,6 +10,7 @@ bottom of this file).
 """
 
 import json
+import threading
 from unittest.mock import MagicMock
 
 import pydantic
@@ -57,11 +58,6 @@ class _FakeConn:
 
     def receive(self):
         return None
-
-
-@pytest.fixture(autouse=True)
-def no_server(monkeypatch):
-    monkeypatch.setattr("threading.Thread.start", lambda self: None)
 
 
 def _output(config=None):
@@ -206,6 +202,59 @@ def test_stop_removes_owned_image_dir(tmp_path):
     out.stop()
 
     assert not owned_dir.exists()
+
+
+def _presets(**auto_rotate):
+    return _config(
+        auto_rotate={"presets": {"one": {"themes": []}, "two": {"themes": []}}, **auto_rotate}
+    )
+
+
+def test_stop_waits_for_a_rotation_before_removing_its_files(monkeypatch):
+    out = _output(_presets(enabled=True))
+    out._rotation._interval_seconds = 0.005
+    entered, release, seen = threading.Event(), threading.Event(), []
+
+    def rotate():
+        entered.set()
+        assert release.wait(5)
+        seen.append(out._owned_image_dir.exists())
+
+    monkeypatch.setattr(out._rotation, "_action", rotate)
+    out.start()
+    thread = out._rotation._thread
+    out.start()
+    assert out._rotation._thread is thread
+    stopper = threading.Thread(target=out.stop)
+    try:
+        assert entered.wait(3)
+        stopper.start()
+        stopper.join(0.05)
+        assert stopper.is_alive() and out._owned_image_dir.exists()
+    finally:
+        release.set()
+    stopper.join(3)
+    assert seen == [True]
+    assert not thread.is_alive()
+    assert not out._owned_image_dir.exists()
+    out.stop()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"enabled": False},
+        {"enabled": True, "presets": {}},
+        {"enabled": True, "presets": {"film": {"themes": [], "when": ["movie"]}}},
+    ],
+)
+def test_no_rotation_thread_without_presets_to_rotate(config):
+    out = _output(_presets(**config))
+    out.start()
+    try:
+        assert out._rotation._thread is None
+    finally:
+        out.stop()
 
 
 def test_startup_removes_stale_owned_dirs_but_not_live_ones(tmp_path, monkeypatch):

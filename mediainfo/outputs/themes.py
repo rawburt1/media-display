@@ -44,6 +44,7 @@ from mediainfo.stores.media_data_store import MediaDataStore
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs import transitions
 from mediainfo.outputs.base import Output
+from mediainfo.outputs.periodic import PeriodicThread
 from mediainfo.outputs.websocket_push import (
     add_playback_position,
     broadcast,
@@ -233,8 +234,14 @@ class ThemesOutput(Output):
         ]
         self._active_preset: Optional[str] = self._rotation_pool[0] if self._rotation_pool else None
         self._warn_preset_issues()
+        self._rotation = PeriodicThread(
+            "themes-rotation", max(1, config.auto_rotate.interval_seconds), self._advance_preset
+        )
+
+    def start(self) -> None:
+        # Empty when auto-rotate is off, or when every preset has a `when`.
         if self._rotation_pool:
-            threading.Thread(target=self._auto_rotate_loop, daemon=True).start()
+            self._rotation.start()
 
     def _warn_preset_issues(self) -> None:
         enabled_names = {theme.name for theme in self._themes}
@@ -299,17 +306,10 @@ class ThemesOutput(Output):
             themes.append(theme_cls())
         return themes
 
-    def _auto_rotate_loop(self) -> None:
-        interval = max(1, self.config.auto_rotate.interval_seconds)
-        while True:
-            time.sleep(interval)
-            self._advance_preset()
-
     def _advance_preset(self) -> None:
         """Move to the next preset in the rotation pool (wrapping around)
-        and push the re-filtered payload - split out from
-        _auto_rotate_loop so tests can trigger a rotation directly instead
-        of sleeping. Only ever touches the unconditioned rotation pool - a
+        and push the re-filtered payload - called by the rotation thread
+        (see start()). Only ever touches the unconditioned rotation pool - a
         conditioned preset currently pinned (see _current_preset_name)
         overrides whatever this pointer is doing, so the pointer is free
         to keep ticking silently in the background; once the pin lifts,
@@ -414,6 +414,8 @@ class ThemesOutput(Output):
                 logger.debug("Themes output: could not remove %s", path, exc_info=True)
 
     def stop(self) -> None:
+        # First, since a rotation reads and writes files in the directory.
+        self._rotation.stop()
         # mkdtemp() gives every process start its own directory - remove it
         # on shutdown so restarts don't leave the previous one behind.
         shutil.rmtree(self._owned_image_dir, ignore_errors=True)
