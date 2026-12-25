@@ -32,6 +32,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   no longer sees colours hidden under transparent parts of a picture.
 - Shutting down, or reloading the config, no longer takes five seconds extra
   when the Apple TV doesn't answer the goodbye messages.
+- The default Spotify `redirect_uri` is now `http://127.0.0.1:8888/callback`,
+  since Spotify no longer accepts `localhost`. An existing login keeps working,
+  but if your config leaves `redirect_uri` out, register the new address in the
+  Spotify dashboard before you log in again.
 - With Pixoo text removal on, the image cache could return the metadata file
   instead of the image.
 - A failed write while refreshing the unified media data cache no longer

@@ -263,7 +263,7 @@ Reads your current Spotify playback via the Spotify Web API.
 | `enabled` | bool | `False` |  |  | Turn this on to start using it. |
 | `client_id` | str | `''` | ✓ |  |  |
 | `client_secret` | str | `` | ✓ | ✓ |  |
-| `redirect_uri` | str | `'http://localhost:8888/callback'` |  |  | Must exactly match the redirect URI registered in your Spotify developer dashboard app. |
+| `redirect_uri` | str | `'http://127.0.0.1:8888/callback'` |  |  | Must exactly match the redirect URI registered in your Spotify developer dashboard app. Spotify doesn't accept localhost - use 127.0.0.1. |
 | `cache_path` | str | `'./spotify_cache/token.json'` |  |  |  |
 
 ### Sources → Vinyl recognition

@@ -11,7 +11,7 @@ def _make_config():
         enabled=True,
         client_id="test_client_id",
         client_secret="test_client_secret",
-        redirect_uri="http://localhost:8888/callback",
+        redirect_uri="http://127.0.0.1:8888/callback",
         cache_path="/tmp/test_spotify_cache",
     )
 

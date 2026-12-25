@@ -145,8 +145,9 @@ class SpotifyConfig:
     # From https://developer.spotify.com/dashboard — create a free app.
     client_id: str = ""
     client_secret: str = ""
-    # Must match the redirect URI registered in the Spotify dashboard.
-    redirect_uri: str = "http://localhost:8888/callback"
+    # Must match the redirect URI registered in the Spotify dashboard, which
+    # doesn't accept "localhost".
+    redirect_uri: str = "http://127.0.0.1:8888/callback"
     # Where to cache the OAuth token between restarts.
     cache_path: str = "./spotify_cache/token.json"
 

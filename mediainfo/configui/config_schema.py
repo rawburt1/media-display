@@ -709,7 +709,10 @@ _FIELD_HELP: Dict[str, str] = {
 # Overrides for specific "<category>.<type>.<field>" combinations, where
 # the generic help text above isn't specific enough.
 _FIELD_HELP_OVERRIDES: Dict[str, str] = {
-    "sources.spotify.redirect_uri": "Must exactly match the redirect URI registered in your Spotify developer dashboard app.",
+    "sources.spotify.redirect_uri": (
+        "Must exactly match the redirect URI registered in your Spotify developer dashboard app. "
+        "Spotify doesn't accept localhost - use 127.0.0.1."
+    ),
     "sources.homeassistant.entity_id": "The media_player entity to track, e.g. media_player.apple_tv_4k - find it under Settings → Devices & Services → Entities in Home Assistant. Leave blank to track every media_player entity and report whichever one is playing.",
     "sources.chromecast.ignore_apps": 'Cast app names to ignore (e.g. screensaver apps). Also list any Nest Hub used as an output here, to avoid it detecting its own cast image as "now playing".',
     "sources.shield.adb_key_path": "Generated automatically on first run if missing - accept the authorization prompt on the device's screen.",

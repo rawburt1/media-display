@@ -58,8 +58,8 @@ things to fill in:
   or the equivalent Emby settings page.
 - **`sources.spotify`**: `client_id`/`client_secret` from a free app at
   https://developer.spotify.com/dashboard, with
-  `http://localhost:8888/callback` (or your configured `redirect_uri`) added
-  as a Redirect URI. Authorize once with
+  `http://127.0.0.1:8888/callback` (or your configured `redirect_uri`) added
+  as a Redirect URI (Spotify doesn't accept `localhost`). Authorize once with
   `python -m mediainfo auth spotify --config config.yaml` (or
   `docker compose run --rm mediainfo python -m mediainfo auth spotify
   --config config/config.yaml`), which opens a login flow and caches the

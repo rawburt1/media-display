@@ -284,13 +284,14 @@ sources:
 
   # Spotify — current playback via the Spotify Web API.
   # 1. Create a free app at https://developer.spotify.com/dashboard
-  # 2. Add http://localhost:8888/callback as a Redirect URI in the app settings.
+  # 2. Add http://127.0.0.1:8888/callback as a Redirect URI in the app settings
+  #    (Spotify doesn't accept localhost).
   # 3. Authorize once: docker compose run --rm mediainfo python -m mediainfo auth spotify --config config/config.yaml
   spotify:
     enabled: true
     client_id: YOUR_SPOTIFY_CLIENT_ID
     client_secret: YOUR_SPOTIFY_CLIENT_SECRET
-    redirect_uri: http://localhost:8888/callback
+    redirect_uri: http://127.0.0.1:8888/callback
     # Token is cached here; mount this directory as a volume in docker-compose.
     cache_path: ./spotify_cache/token.json
 
