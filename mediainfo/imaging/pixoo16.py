@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,8 @@ from mediainfo.imaging.led_image import (
     _maybe_boost_dark_image,
     prepare_led_image,
 )
+
+logger = logging.getLogger(__name__)
 
 PROFILES = (
     "classic_pixel",
@@ -39,6 +42,21 @@ def pin_path(cache_dir: Path, ip: str, data: bytes) -> Path:
     digest = hashlib.sha256(normalized or data).hexdigest()
     key = hashlib.sha256(f"{ip}:{digest}".encode()).hexdigest()
     return cache_dir / "pixoo16-pins" / f"{key}.png"
+
+
+def load_pin(cache_dir: Path, ip: str, data: bytes) -> Image.Image | None:
+    """The frame saved for exactly this picture on this device, if any."""
+    if not (cache_dir / "pixoo16-pins").is_dir():
+        return None
+    try:
+        with Image.open(pin_path(cache_dir, ip, data)) as pin:
+            if pin.size == (16, 16):
+                return pin.convert("RGB")
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.warning("Unreadable Pixoo 16 pin, rendering normally", exc_info=True)
+    return None
 
 
 def subject_crop(image: Image.Image) -> Image.Image:

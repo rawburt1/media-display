@@ -114,6 +114,8 @@ function renderHitsterSafeButton() {
   btn.setAttribute('aria-pressed', String(hitsterSafeEnabled));
 }
 function toggleHitsterSafe() {
+  // Don't leave a cover on the LED preview while this is on its way.
+  if (!hitsterSafeEnabled) clearLedPicture('');
   apiFetch('/api/hitster-safe', {
     method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, CSRF_HEADERS),
     body: JSON.stringify({ enabled: !hitsterSafeEnabled }),

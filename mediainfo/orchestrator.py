@@ -20,7 +20,7 @@ import threading
 import time
 from functools import partial
 from queue import SimpleQueue
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from mediainfo.alerting import AlertManager
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
@@ -31,6 +31,7 @@ from mediainfo.enrichers.base import ArtworkEnricher
 from mediainfo.enrichers.text_base import TextEnricher
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.idle.base import IdleWallpaperSource
+from mediainfo.led_screens import HIDDEN, READY, UNAVAILABLE, WAITING, ShownPicture
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _DEFAULT_ENRICHMENT_DEADLINE_SECONDS, _ArtworkPipeline
 from mediainfo.orchestrator_health import _BackoffState, _HealthTracker
@@ -687,6 +688,21 @@ class Orchestrator:
         data["idle_wallpapers_loaded"] = len(self._idle.images)
         data["hitster_safe"] = hidden
         return data
+
+    def picture_state(self, index: int) -> Tuple[str, Optional[ShownPicture]]:
+        """Whether the config UI may show the picture that output `index`
+        (a Pixoo) was given last, and that picture if so."""
+        hidden = self.get_hitster_safe()
+        group = next(g for g in self._groups if index in g.output_indices)
+        item = group.current
+        if item is None or index in group.filtered_outputs:
+            return (HIDDEN if hidden and group.rejection == HIDDEN_MUSIC else UNAVAILABLE), None
+        if hidden and item.media_type == "music":
+            return HIDDEN, None
+        picture, _ = self.outputs[index].shown.get()  # type: ignore[attr-defined]
+        if picture is not None and picture.identity == item.identity:
+            return READY, picture
+        return (WAITING if item.images else UNAVAILABLE), None
 
     def _diagnose_output(
         self, index: int, group: _RouteGroup, item: Optional[NowPlaying], hidden: bool, now: float

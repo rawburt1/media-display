@@ -16,6 +16,7 @@ from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.cache import ImageCache
 from mediainfo.config import Config
 from mediainfo.health import make_health_provider
+from mediainfo.led_screens import LedScreens, find_led_screens
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.idle.base import IdleWallpaperSource
 from mediainfo.idle.composite import CompositeIdleWallpaperSource
@@ -394,6 +395,9 @@ def build_app_services(
             request_rotation_now=orch.request_rotation_now,
         ),
         page_links=_collect_page_links(outputs),
+        led_screens=LedScreens(
+            find_led_screens(outputs, registries.instance_keys(outputs)), orch.picture_state
+        ),
     )
 
 

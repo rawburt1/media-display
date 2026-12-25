@@ -393,8 +393,12 @@ function setFieldValue(field, value) {
 }
 
 function onDetailFieldChange(name, value) {
-  var upload = document.getElementById('pixoo-preview-file');
   setFieldValue(findDetailField(name), value);
+  renderComponentDetailKeepingUpload();
+}
+
+function renderComponentDetailKeepingUpload() {
+  var upload = document.getElementById('pixoo-preview-file');
   renderComponentDetailBody();
   // Rebuilding the form otherwise drops the selected file on each edit.
   var next = document.getElementById('pixoo-preview-file');
@@ -693,6 +697,10 @@ function renderComponentDetailBody() {
   html += '<div id="detail-save-status" style="margin-top:8px;font-size:12.5px;"></div>';
 
   el.innerHTML = html;
+  if (document.getElementById('led-current')) {
+    drawLedCurrent();
+    if (ledMode === 'current' && !ledTimer) startLedPolling();
+  }
 
   if (detailPendingStatus) {
     var statusEl = document.getElementById('detail-save-status');
@@ -808,9 +816,176 @@ function appletvPairReset() {
 // possibly unsaved settings" state) instead of app.html's flat
 // outputsData, so previewing never requires saving first here either.
 // ---------------------------------------------------------------------
+// "Showing now": the same picture as the chosen screen has, on a 16x16 and
+// a 64x64 screen, with each screen's running settings. Read-only. The
+// picture lives only in ledNow and the page, never in browser storage.
+var ledMode = 'upload';     // or 'current'
+var ledNow = null;          // latest answer from /api/preview/pixoo/current
+var ledNote = '';           // shown instead of a comparison
+var ledScreens = [];        // running Pixoos, with their picture's state + version
+var ledSource = null;       // "type/index" of the screen whose picture is used
+var ledRequest = 0;         // a reply to an older request is ignored
+var ledAbort = null;
+var ledTimer = null;
+var LED_STATE_TEXTS = {
+  waiting: 'Waiting for the next picture…',
+  unavailable: 'This screen has no picture right now.',
+  hidden: 'Music is hidden by Hitster-safe mode.',
+};
+
+function ledViewOpen() {
+  return ledMode === 'current' && currentSection === 'component' && !document.hidden
+    && detailComponent && (detailComponent.id === 'outputs.pixoo' || detailComponent.id === 'outputs.pixoo16')
+    && !!document.getElementById('led-current');
+}
+
+function setLedMode(mode) {
+  ledMode = mode;
+  clearLedPicture('');
+  renderComponentDetailKeepingUpload();
+  startLedPolling();
+}
+
+// Forget the picture at once and ignore any reply still on its way.
+function clearLedPicture(note) {
+  ledRequest++;
+  if (ledAbort) { ledAbort.abort(); ledAbort = null; }
+  ledNow = null;
+  ledNote = note;
+  drawLedCurrent();
+}
+
+function startLedPolling() {
+  if (ledTimer) { clearInterval(ledTimer); ledTimer = null; }
+  if (ledMode !== 'current') return;
+  ledTimer = setInterval(function() {
+    if (ledViewOpen()) { pollLedScreens(); return; }
+    if (ledNow || ledAbort) clearLedPicture('');
+    if (currentSection !== 'component') { clearInterval(ledTimer); ledTimer = null; }
+  }, 2000);
+  pollLedScreens();
+}
+
+function ledScreenId(s) { return s.type + '/' + s.instance_index; }
+function ledScreenName(type, index) {
+  var s = ledScreens.filter(function(x) { return x.type === type && x.instance_index === index; })[0];
+  return (s && s.label) || (type === 'pixoo16' ? 'Pixoo 16' : 'Pixoo') + ' ' + (index + 1);
+}
+
+function pollLedScreens() {
+  var requestId = ledRequest;
+  apiFetch('/api/preview/pixoo/screens').then(function(r) {
+    if (!r.ok) throw new Error();
+    return r.json();
+  }).then(function(d) {
+    if (requestId !== ledRequest || !ledViewOpen()) return;
+    ledScreens = d.screens || [];
+    var ids = ledScreens.map(ledScreenId);
+    if (ids.indexOf(ledSource) === -1) {
+      var type = detailComponent.id.split('.')[1];
+      ledSource = ids.filter(function(id) { return id.indexOf(type + '/') === 0; })[0] || ids[0] || null;
+    }
+    var s = ledScreens[ids.indexOf(ledSource)];
+    if (!s) { clearLedPicture('No Pixoo is running.'); return; }
+    if (s.state !== 'ready') { clearLedPicture(LED_STATE_TEXTS[s.state] || ''); return; }
+    if (!ledNow || ledNow.version !== s.version || ledNow.source !== ledSource) refreshLedCurrent();
+    else drawLedCurrent();
+  }).catch(function() {
+    if (requestId === ledRequest && ledViewOpen()) clearLedPicture('No contact with mediainfo.');
+  });
+}
+
+function refreshLedCurrent() {
+  if (!ledSource || ledAbort) return;
+  var requestId = ++ledRequest;
+  var source = ledSource;
+  var parts = source.split('/');
+  ledAbort = new AbortController();
+  apiFetch('/api/preview/pixoo/current', {
+    method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, CSRF_HEADERS),
+    body: JSON.stringify({ source: { type: parts[0], instance_index: Number(parts[1]) } }),
+    signal: ledAbort.signal,
+  }).then(function(r) { return r.json(); }).then(function(d) {
+    if (requestId !== ledRequest) return;
+    ledAbort = null;
+    if (!d.ok || d.state !== 'ready') { clearLedPicture(d.error || LED_STATE_TEXTS[d.state] || ''); return; }
+    d.source = source;
+    ledNow = d;
+    ledNote = '';
+    drawLedCurrent();
+  }).catch(function() {
+    if (requestId === ledRequest) clearLedPicture('No contact with mediainfo.');
+  });
+}
+
+function onLedSourceChange(id) {
+  ledSource = id;
+  clearLedPicture('');
+  pollLedScreens();
+}
+
+function profileName(name) { return name === 'legacy' ? 'standard' : name.replace(/_/g, ' '); }
+
+function drawLedCurrent() {
+  var el = document.getElementById('led-current');
+  if (!el) return;
+  var picker = document.getElementById('led-source');
+  var options = ledScreens.map(ledScreenId).join();
+  if (picker && picker.dataset.options !== options) {
+    picker.dataset.options = options;
+    picker.replaceChildren.apply(picker, ledScreens.map(function(s) {
+      return new Option(ledScreenName(s.type, s.instance_index) + ' (' + s.size + '×' + s.size + ')', ledScreenId(s));
+    }));
+  }
+  if (picker && ledSource) picker.value = ledSource;
+  if (!ledNow) {
+    var note = document.createElement('p');
+    note.className = 'field-help';
+    note.textContent = ledNote || 'Loading…';
+    el.replaceChildren(note);
+    return;
+  }
+  el.replaceChildren.apply(el, ledNow.previews.map(function(p) {
+    var figure = document.createElement('figure');
+    var image = document.createElement('img');
+    image.src = 'data:image/png;base64,' + p.image;
+    image.alt = 'The current picture on a ' + p.size + '×' + p.size + ' screen';
+    var caption = document.createElement('figcaption');
+    var lines = [p.size + '×' + p.size + ' · ' + (p.simulated ? 'simulated, default settings' : ledScreenName(p.type, p.instance_index))];
+    if (p.size === 16) {
+      lines.push(p.pinned ? 'Pinned image'
+        : 'Profile: ' + (p.profile === 'auto' ? 'auto, chose ' : '') + profileName(p.used_profile));
+    } else lines.push('Plain LED rendering');
+    lines.forEach(function(line) {
+      var row = document.createElement('div');
+      row.textContent = line;
+      caption.appendChild(row);
+    });
+    figure.append(image, caption);
+    return figure;
+  }));
+}
+
+document.addEventListener('visibilitychange', function() {
+  if (ledViewOpen()) startLedPolling();
+});
+
 function renderPixooPreview() {
   return '<div class="card" style="margin-top:14px;">'
     + '<details class="advanced-toggle" open><summary>LED preview</summary>'
+    + '<div class="filters" style="margin-bottom:12px;">'
+    + [['upload', 'Uploaded picture'], ['current', 'Showing now']].map(function(m) {
+      return '<button type="button" class="chip' + (ledMode === m[0] ? ' active' : '') + '" aria-pressed="' + (ledMode === m[0])
+        + '" onclick="setLedMode(\'' + m[0] + '\')">' + m[1] + '</button>';
+    }).join('') + '</div>'
+    + '<div id="led-current-panel"' + (ledMode === 'current' ? '' : ' hidden') + '>'
+    + '<div class="field-help">The picture a screen has right now, on both sizes and with each screen’s running settings (not unsaved changes). '
+    + 'Clock, moving text and brightness aren’t included. Nothing is saved or sent to a screen.</div>'
+    + '<div class="row-inline" style="margin:8px 0;"><label for="led-source">Picture from</label> '
+    + '<select id="led-source" onchange="onLedSourceChange(this.value)"></select>'
+    + '<button type="button" class="btn secondary small" onclick="refreshLedCurrent()">Update</button></div>'
+    + '<div class="led-compare" id="led-current" aria-live="polite"></div></div>'
+    + '<div id="led-upload-panel"' + (ledMode === 'upload' ? '' : ' hidden') + '>'
     + '<div class="field-help">Upload a poster/album cover to see how it will look on the LED display with the settings above.</div>'
     + '<div class="row-inline" style="margin-top:8px;">'
     + '<input type="file" accept="image/*" id="pixoo-preview-file" onchange="runPixooPreview()">'
@@ -822,7 +997,7 @@ function renderPixooPreview() {
     + '<div class="pixoo-preview-cell"><img id="pixoo-preview-cropped"><div class="caption">Cropped</div></div>'
     + '<div class="pixoo-preview-cell"><img id="pixoo-preview-final" class="pixelated"><div class="caption">Final (native size)</div></div>'
     + '<div class="pixoo-preview-cell"><img id="pixoo-preview-upscaled" class="pixelated"><div class="caption">Final (enlarged)</div></div>'
-    + '</div><div id="pixoo-studio"></div>'
+    + '</div><div id="pixoo-studio"></div></div>'
     + '</details></div>';
 }
 
@@ -1161,6 +1336,8 @@ function renderComponentDetail(id) {
     detailInstanceIndex = 0;
     detailThemeName = null;
     detailAdvancedOpen = false;
+    ledSource = null;
+    clearLedPicture('');
     hasUnsavedComponentEdits = false;
     el.innerHTML = '<h1>Loading…</h1>';
     fetchComponentDetail(id);

@@ -37,9 +37,7 @@ beyond a trusted local network.
 from __future__ import annotations
 
 import asyncio
-import base64
 import dataclasses
-import io
 import json
 import logging
 import os
@@ -57,7 +55,7 @@ import mediainfo.outputs
 from mediainfo.app_services import AppServices
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.imaging.pixoo16 import MODES, pin_path
-from mediainfo.cache import _atomic_save, CacheTier, ImageCache, flatten_transparency
+from mediainfo.cache import _atomic_save, CacheTier, ImageCache
 from mediainfo.config import (
     ENRICHER_CONFIG_TYPES,
     IDLE_CONFIG_TYPES,
@@ -69,10 +67,18 @@ from mediainfo.config import (
 )
 from mediainfo.config_backup import list_backups
 from mediainfo.imaging.led_render import LedSettings, render_led
+from mediainfo.led_screens import LedScreens
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.stores.musiclibrary import MusicLibrary
 from mediainfo.configui.appletv_pairing import AppleTvPairingManager
+from mediainfo.configui.led_preview import (
+    MAX_BYTES,
+    PictureTooLarge,
+    open_picture,
+    png_base64,
+    register_led_preview,
+)
 from mediainfo.outputs.base import Output
 from mediainfo.outputs.websocket_push import CLIENTS
 from mediainfo.configui.config_dashboard import (
@@ -167,6 +173,7 @@ class ConfigUiOutput(Output):
         self._overrides: Optional[ArtworkOverrideStore] = None
         self._history: Optional[PlaybackHistory] = None
         self._cache: Optional[ImageCache] = None
+        self._led_screens: Optional[LedScreens] = None
         # Every other live HTTP output's own top-level page, for the
         # dashboard's quick-open links - see AppServices.page_links.
         self._page_links: list = []
@@ -234,6 +241,7 @@ class ConfigUiOutput(Output):
         self.set_page_links(services.page_links)
         self.set_history(services.history)
         self._cache = services.cache
+        self._led_screens = services.led_screens
 
     def update(self, now_playing: NowPlaying, artwork: Artwork, image_path: Path) -> None:
         pass
@@ -807,6 +815,8 @@ class ConfigUiOutput(Output):
             ok, message = test_output(type_name, body)
             return jsonify({"ok": ok, "message": message})
 
+        register_led_preview(bp, lambda: self._led_screens)
+
         @bp.post("/api/preview/pixoo")
         def preview_pixoo():
             """Run an uploaded test image through the same pipeline as the
@@ -824,13 +834,10 @@ class ConfigUiOutput(Output):
                 return jsonify({"ok": False, "error": "An image file is required"}), 400
 
             try:
-                data = file.read(12 * 1024 * 1024 + 1)
-                if len(data) > 12 * 1024 * 1024:
-                    return jsonify(ok=False, error="Image exceeds 12 MiB"), 413
-                with Image.open(io.BytesIO(data)) as uploaded:
-                    if uploaded.width * uploaded.height > 16_000_000:
-                        return jsonify(ok=False, error="Image exceeds 16 megapixels"), 413
-                    original = flatten_transparency(uploaded)
+                data = file.read(MAX_BYTES + 1)
+                original = open_picture(data)
+            except PictureTooLarge as exc:
+                return jsonify(ok=False, error=str(exc)), 413
             except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
                 return jsonify({"ok": False, "error": "Could not read that image"}), 400
 
@@ -859,11 +866,6 @@ class ConfigUiOutput(Output):
             rendered = render_led(original, size, led, all_profiles=True)
             final, cropped, comparison = rendered.final, rendered.cropped, rendered.comparison
 
-            def _png_b64(image: Image.Image) -> str:
-                buf = io.BytesIO()
-                image.save(buf, format="PNG")
-                return base64.b64encode(buf.getvalue()).decode("ascii")
-
             extra = {}
             action = request.form.get("action", "preview")
             if comparison:
@@ -883,7 +885,7 @@ class ConfigUiOutput(Output):
                     except OSError:
                         return jsonify(ok=False, error="Could not update saved image"), 500
                 extra = dict(
-                    profiles={k: _png_b64(v) for k, v in comparison.frames.items()},
+                    profiles={k: png_base64(v) for k, v in comparison.frames.items()},
                     scores=comparison.scores,
                     best=comparison.best,
                     can_pin=pin is not None,
@@ -898,10 +900,10 @@ class ConfigUiOutput(Output):
                 {
                     **extra,
                     "ok": True,
-                    "original": _png_b64(original),
-                    "cropped": _png_b64(cropped),
-                    "final": _png_b64(final),
-                    "final_upscaled": _png_b64(upscaled),
+                    "original": png_base64(original),
+                    "cropped": png_base64(cropped),
+                    "final": png_base64(final),
+                    "final_upscaled": png_base64(upscaled),
                 }
             )
 

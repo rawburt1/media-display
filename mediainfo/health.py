@@ -180,14 +180,11 @@ def make_health_provider(orch: Orchestrator, config: Config, outputs: list):
 
         # Outputs
         active_output_types: set = set()
-        output_type_counts: dict = {}
         output_list = []
+        keys = registries.instance_keys(outputs)
         for i, output in enumerate(outputs):
-            cls = type(output)
-            type_name = registries.output_name_for_class(cls) or cls.__name__
+            type_name, instance_index = keys[i]
             active_output_types.add(type_name)
-            instance_index = output_type_counts.get(type_name, 0)
-            output_type_counts[type_name] = instance_index + 1
             err = output_errors.get(i)
             entry = {
                 "type": type_name,

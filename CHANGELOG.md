@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- The Pixoo settings' LED preview can show the picture a screen has right now,
+  side by side as 16x16 and 64x64, without uploading anything.
 - The config UI's Displays page has a "Why is nothing showing?" list that
   explains each screen's state: filtered, outside its hours, waiting for a
   picture, failed and when it is tried again. The same details are in

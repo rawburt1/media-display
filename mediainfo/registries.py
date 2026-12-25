@@ -278,5 +278,17 @@ def output_name_for_class(cls: type) -> Optional[str]:
     return _name_for_class(OUTPUT_CLASSES, cls)
 
 
+def instance_keys(outputs: list) -> "list[tuple[str, int]]":
+    """Each running output's (type, index among the running ones of that
+    type) - how /health and the config UI tell them apart."""
+    counts: dict[str, int] = {}
+    keys = []
+    for output in outputs:
+        name = output_name_for_class(type(output)) or type(output).__name__
+        keys.append((name, counts.get(name, 0)))
+        counts[name] = counts.get(name, 0) + 1
+    return keys
+
+
 def enricher_name_for_class(cls: type) -> Optional[str]:
     return _name_for_class(ENRICHER_CLASSES, cls)

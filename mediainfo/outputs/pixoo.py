@@ -30,7 +30,8 @@ from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
 from mediainfo.imaging import small_font, word_clock
 from mediainfo.imaging.colors import dominant_colors
 from mediainfo.imaging.led_render import LedSettings, render_led
-from mediainfo.imaging.pixoo16 import MODES, pin_path
+from mediainfo.led_screens import PictureHolder, ShownPicture
+from mediainfo.imaging.pixoo16 import MODES, load_pin
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs.base import Output
 from mediainfo.imaging.transforms import parse_pipeline
@@ -277,6 +278,8 @@ class PixooOutput(Output):
         # on_schedule_tick() redraws only when the reading changes.
         self._clock_showing = False
         self._clock_drawn: Hashable = None
+        # For the config UI's preview of what is showing now.
+        self.shown = PictureHolder()
         self._clock_failing = False
         # The playing item's frame: a callable giving (stamp, image), where
         # the stamp changes when the frame should be redrawn (the minute,
@@ -426,6 +429,9 @@ class PixooOutput(Output):
         # health/alerting (see orchestrator.py:_call_output). Swallowing
         # them here used to mean a Pixoo that dropped off the network was
         # silently reported as healthy.
+        self.shown.set(
+            None if now_playing.source == "idle" else ShownPicture(now_playing.identity, image_path)
+        )
         mode = self._display_modes.get(now_playing.media_type, "artwork")
         if now_playing.source != "idle" and mode == "clock" and not self._clock_only:
             # Only the word clock for this kind of media.
@@ -491,7 +497,11 @@ class PixooOutput(Output):
             # stored and shown when the artwork half comes round.
             self._show_art(force=True)
 
+    def stop(self) -> None:
+        self.shown.set(None)
+
     def on_idle(self) -> None:
+        self.shown.set(None)
         self._art = self._art_item = None
         if self._clock_enabled:
             self._show_clock()
@@ -618,16 +628,10 @@ class PixooOutput(Output):
 
     def _led_image(self, image_path: Path, size: int) -> Image.Image:
         """The LED-prepared size x size derivative of image_path (cached)."""
-        if size == self.config.size == 16 and (self.cache.cache_dir / "pixoo16-pins").is_dir():
-            path = pin_path(self.cache.cache_dir, self.config.ip, image_path.read_bytes())
-            try:
-                with Image.open(path) as pin:
-                    if pin.size == (16, 16):
-                        return pin.convert("RGB")
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.warning("Unreadable Pixoo 16 pin, rendering normally", exc_info=True)
+        if size == self.config.size == 16:
+            pin = load_pin(self.cache.cache_dir, self.config.ip, image_path.read_bytes())
+            if pin is not None:
+                return pin
         led_path = self.cache.get_derived_path(
             image_path,
             self._led_cache_key(size),
@@ -803,7 +807,7 @@ class PixooOutput(Output):
         )
         return needed <= 3 and not too_long
 
-    def _led_settings(self, size: int) -> LedSettings:
+    def led_settings(self, size: int) -> LedSettings:
         settings = LedSettings.from_config(self.config)
         if not size == self.config.size == 16:
             # The profiles are for a whole 16x16 screen only.
@@ -817,7 +821,7 @@ class PixooOutput(Output):
         derivative.
         """
         size = size or self.config.size
-        rendered = render_led(img, size, self._led_settings(size))
+        rendered = render_led(img, size, self.led_settings(size))
         return rendered.final, rendered.text_decision
 
     def _led_cache_key(self, size: int | None = None) -> str:
@@ -827,7 +831,7 @@ class PixooOutput(Output):
         unrelated instances/settings never collide on the same file.
         """
         size = size or self.config.size
-        spec = dataclasses.asdict(self._led_settings(size))
+        spec = dataclasses.asdict(self.led_settings(size))
         if not size == self.config.size == 16:
             del spec["pixoo16_profile"]
         spec.update(version=_LED_PIPELINE_VERSION, size=size)

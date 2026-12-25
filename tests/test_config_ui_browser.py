@@ -1,9 +1,12 @@
 """Config UI views that need a real browser (see test_config_ui_playwright_smoke
 for the server and page fixtures, which skip without Playwright)."""
 
+import base64
+import io
 import json
 
 import pytest
+from PIL import Image
 
 pytest.importorskip("playwright.sync_api")
 
@@ -80,3 +83,105 @@ def test_why_is_nothing_showing(page, tmp_path):  # noqa: F811
     assert page.evaluate("document.activeElement.id") == "screens-outputs.pixoo"
     assert page.console_errors == [], json.dumps(page.console_errors)
     page.screenshot(path=tmp_path / "screens.png", full_page=True)
+
+
+def png(color):
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color).save(buf, "PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def test_led_preview_of_what_is_showing_now(page, tmp_path):  # noqa: F811
+    state = {"state": "ready", "version": 1, "delay": 0}
+    asked = []
+
+    def screens(route):
+        if state["state"] == "offline":
+            route.abort()
+            return
+        shared = {"state": state["state"], "version": state["version"]}
+        route.fulfill(
+            json={
+                "ok": True,
+                "screens": [
+                    {"type": "pixoo16", "instance_index": 0, "label": "", "size": 16, **shared},
+                    {"type": "pixoo", "instance_index": 0, "label": "Hall", "size": 64, **shared},
+                ],
+            }
+        )
+
+    def current(route):
+        asked.append(route.request.post_data_json)
+        version = state["version"]
+        image = png({1: "red", 2: "blue"}[version])
+        previews = [
+            {"size": 16, "type": "pixoo16", "instance_index": 0, "simulated": False}
+            | {"profile": "auto", "used_profile": "pop_art", "pinned": False, "image": image},
+            {"size": 64, "type": None, "instance_index": None, "simulated": True}
+            | {"profile": "legacy", "used_profile": "legacy", "pinned": False, "image": image},
+        ]
+        answer = {"ok": True, "state": "ready", "version": version, "previews": previews}
+        if state["delay"]:
+            held.append((route, answer))
+        else:
+            route.fulfill(json=answer)
+
+    held = []
+    page.route("**/api/preview/pixoo/screens", screens)
+    page.route("**/api/preview/pixoo/current", current)
+    open_ui(page, "component/outputs.pixoo16")
+    pictures = page.locator("#led-current img")
+    assert not asked  # nothing is fetched until asked for
+    page.click("text=Showing now")
+    pictures.nth(1).wait_for(timeout=3000)
+    widths = [pictures.nth(i).bounding_box()["width"] for i in (0, 1)]
+    assert widths[0] == widths[1] > 100
+    text = page.inner_text("#led-current")
+    assert "auto, chose pop art" in text and "simulated" in text
+    assert asked[0]["source"] == {"type": "pixoo16", "instance_index": 0}
+    page.screenshot(path=tmp_path / "led.png", full_page=True)
+
+    # No new version: nothing is rendered again.
+    page.wait_for_timeout(2300)
+    assert len(asked) == 1
+
+    # The song changes, and Hitster-safe is switched on before the reply.
+    red = pictures.first.get_attribute("src")
+    state.update(version=2, delay=1)
+    page.wait_for_function("ledAbort !== null", timeout=4000)
+    page.evaluate("clearLedPicture('')")
+    assert pictures.count() == 0
+    state["state"] = "hidden"
+    for route, answer in held:
+        try:
+            route.fulfill(json=answer)
+        except Exception:  # the page has cancelled it
+            pass
+    page.wait_for_selector("text=Music is hidden", timeout=4000)
+    assert pictures.count() == 0
+
+    state.update(state="ready", delay=0)
+    pictures.first.wait_for(timeout=4000)
+    assert pictures.first.get_attribute("src") != red
+    state["state"] = "offline"
+    page.wait_for_selector("text=No contact", timeout=4000)
+    assert pictures.count() == 0
+
+    # Back to uploading, then away: polling stops.
+    state["state"] = "ready"
+    page.click("text=Uploaded picture")
+    assert page.is_visible("#pixoo-preview-file")
+    page.click("text=Showing now")
+    pictures.first.wait_for(timeout=4000)
+    page.evaluate("location.hash = 'media'")
+    page.wait_for_function("ledTimer === null && ledNow === null", timeout=4000)
+    assert [e for e in page.console_errors if "ERR_FAILED" not in e] == []
+    storage = page.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage)")
+    assert "base64" not in storage and red[-40:] not in storage
+
+
+def test_hitster_button_clears_the_led_preview_at_once(page):  # noqa: F811
+    open_ui(page, "component/outputs.pixoo16")
+    page.evaluate("ledNow = {previews: [], version: 1, source: 'pixoo16/0'}")
+    page.evaluate("toggleHitsterSafe()")
+    assert page.evaluate("ledNow") is None

@@ -26,6 +26,7 @@ import dataclasses
 from typing import Callable, List, Optional
 
 from mediainfo.cache import ImageCache
+from mediainfo.led_screens import LedScreens
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.stores.media_data_store import MediaDataStore
@@ -80,6 +81,8 @@ class AppServices:
     # Hitster-safe get/set, artwork refresh, and rotate-now - see
     # OrchestratorCommands above.
     commands: Optional[OrchestratorCommands] = None
+    # What each running Pixoo shows - see led_screens.py.
+    led_screens: Optional[LedScreens] = None
     # Every other live HTTP output's own top-level page, for the config
     # UI dashboard's quick-open links - see PageLink above.
     page_links: List[PageLink] = dataclasses.field(default_factory=list)
