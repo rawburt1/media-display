@@ -121,9 +121,9 @@ class Orchestrator:
         self._hitster_changed = threading.Event()
         self._hitster.listen(self._on_hitster_changed)
         # Set cross-thread (e.g. by an MQTT "refresh artwork" command) to
-        # ask the next tick to re-enrich and re-push whatever is currently
-        # playing - see request_artwork_refresh(). Checked and cleared on
-        # the orchestrator's own thread in _tick(), same reasoning as
+        # ask for whatever is currently playing to be re-enriched and
+        # re-pushed - see request_artwork_refresh(). Checked and cleared on
+        # the orchestrator's own thread in _handle_commands(), same reasoning as
         # hitster-safe above: route-group state (group.current,
         # rotation_state, ...) has no locking of its own because only the
         # orchestrator thread ever touches it, so acting on the request
@@ -131,8 +131,8 @@ class Orchestrator:
         # thread.
         self._refresh_artwork_requested = threading.Event()
         # Set cross-thread (e.g. by an MQTT "next image" command) to ask
-        # the next tick to immediately advance every output's rotation,
-        # without waiting for rotation_interval_seconds to elapse - see
+        # for every output's rotation to advance immediately, without
+        # waiting for rotation_interval_seconds to elapse - see
         # request_rotation_now(). Same cross-thread-flag-checked-on-the-
         # orchestrator's-own-thread reasoning as refresh-artwork above.
         self._rotate_now_requested = threading.Event()
@@ -224,24 +224,26 @@ class Orchestrator:
 
     def request_artwork_refresh(self) -> None:
         """Ask the orchestrator to re-enrich and re-push artwork for
-        whatever is currently playing on its very next tick, without
-        waiting for a track change - e.g. for a "refresh artwork" button
+        whatever is currently playing right away, without waiting for a
+        poll or a track change - e.g. for a "refresh artwork" button
         (see the mqtt output's Home Assistant discovery). Safe to call
         from any thread; the actual work happens on the orchestrator's
-        own thread (see _tick()).
+        own thread (see _handle_commands()).
         """
         self._refresh_artwork_requested.set()
+        self._wake.set()
 
     def request_rotation_now(self) -> None:
         """Ask the orchestrator to immediately advance every output's
-        image rotation on its very next tick, without waiting for
+        image rotation right away, without waiting for a poll or for
         rotation_interval_seconds to elapse - e.g. for a "next image"
         button (see the mqtt output's Home Assistant discovery). Safe to
         call from any thread; the actual work happens on the
-        orchestrator's own thread (see _tick()). A no-op for any group
-        with nothing currently playing - there's nothing to advance to.
+        orchestrator's own thread (see _handle_commands()). A no-op for any
+        group with nothing currently playing - there's nothing to advance to.
         """
         self._rotate_now_requested.set()
+        self._wake.set()
 
     def start(self, *, manage_sources: bool = True) -> None:
         try:
@@ -307,6 +309,11 @@ class Orchestrator:
                     self._health.record_tick(time.monotonic())
                     polling = False
                     next_poll = time.monotonic() + self._next_wait_seconds()
+                elif self._handle_commands():
+                    # Acts on what already plays: no extra poll, and the next
+                    # one keeps its time.
+                    self._router.rotate_due()
+                    self._flush()
                 self._publish_ready()
                 if self._retries:
                     next_poll = min(next_poll, min(r.next_attempt for r in self._retries.values()))
@@ -318,7 +325,8 @@ class Orchestrator:
                 logger.exception("Unexpected error in orchestrator loop")
                 if polling:
                     self._health.record_failed_tick(time.monotonic())
-                next_poll = time.monotonic() + self.poll_interval_seconds
+                if polling or next_poll <= time.monotonic():
+                    next_poll = time.monotonic() + self.poll_interval_seconds
             if not self._stop_event.is_set():
                 self._wake.wait(max(0, next_poll - time.monotonic()))
 
@@ -396,13 +404,7 @@ class Orchestrator:
             self._hitster_changed.clear()
             self._router.forget_music()
 
-        if self._refresh_artwork_requested.is_set():
-            self._refresh_artwork_requested.clear()
-            self._refresh_artwork()
-
-        if self._rotate_now_requested.is_set():
-            self._rotate_now_requested.clear()
-            self._force_rotation()
+        self._handle_commands()
 
         # Time-based device housekeeping (power/brightness schedules) runs
         # for every output every tick, filtered or not - via _safe_call
@@ -437,6 +439,20 @@ class Orchestrator:
 
         self._router.tick(results, self._history)
         self._retry_due_outputs()
+
+    def _handle_commands(self) -> bool:
+        """Act on "refresh artwork" and "next image", once per request however
+        often it was repeated meanwhile. "Next image" only marks the rotations
+        as due; the caller runs them. Returns whether there was anything."""
+        refresh = self._refresh_artwork_requested.is_set()
+        if refresh:
+            self._refresh_artwork_requested.clear()
+            self._refresh_artwork()
+        rotate = self._rotate_now_requested.is_set()
+        if rotate:
+            self._rotate_now_requested.clear()
+            self._force_rotation()
+        return refresh or rotate
 
     def _retry_due_outputs(self) -> None:
         """Resolve the latest state *after* polling and rotation. In particular,

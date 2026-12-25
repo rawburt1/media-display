@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Fixed
+- Home Assistant's "next image" and "refresh artwork" buttons act right away
+  instead of at the next poll.
 - Hitster-safe mode now hides the song as soon as it is switched on, instead of
   after the next poll and the nothing-playing grace period, and brings it back
   at once when switched off. Displays showing a film are left alone. Songs

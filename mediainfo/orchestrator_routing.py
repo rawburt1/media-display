@@ -422,6 +422,13 @@ class _RoutingEngine:
             state.last_rotation = now
             self._artwork.show_image_for_output(group, index, self.outputs[index])
 
+    def rotate_due(self) -> None:
+        """Rotate between polls, for groups whose item is still playing. One
+        inside the nothing-playing grace period is left as it is."""
+        for group in self.groups:
+            if group.nothing_playing_since is None:
+                self._maybe_rotate(group)
+
     def _idle_targets(self) -> "tuple[set, set]":
         """Which outputs idle handling may touch this tick.
 
