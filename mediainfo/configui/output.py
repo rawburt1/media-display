@@ -56,7 +56,7 @@ from PIL import Image, UnidentifiedImageError
 import mediainfo.outputs
 from mediainfo.app_services import AppServices
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
-from mediainfo.imaging.pixoo16 import MODES, compare, pin_path
+from mediainfo.imaging.pixoo16 import MODES, pin_path
 from mediainfo.cache import _atomic_save, CacheTier, ImageCache, flatten_transparency
 from mediainfo.config import (
     ENRICHER_CONFIG_TYPES,
@@ -68,8 +68,7 @@ from mediainfo.config import (
     ConfigUiConfig,
 )
 from mediainfo.config_backup import list_backups
-from mediainfo.imaging.led_image import _crop_square, prepare_led_image
-from mediainfo.imaging.text_removal import maybe_remove_text
+from mediainfo.imaging.led_render import LedSettings, render_led
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.stores.musiclibrary import MusicLibrary
@@ -109,6 +108,22 @@ _RESTART_DELAY_SECONDS = 0.5
 # path relative to this file, which would otherwise silently break
 # Blueprint's static-file serving. See build_http_blueprint() below.
 _STATIC_DIR = Path(mediainfo.outputs.__file__).resolve().parent / "static" / "config_ui"
+
+
+def _led_settings_from_form(form: Dict[str, Any]) -> LedSettings:
+    """Unsaved form values, with the defaults for any that are missing.
+    Raises TypeError/ValueError for a value of the wrong kind."""
+    values: Dict[str, Any] = {}
+    for field in dataclasses.fields(LedSettings):
+        value = form.get(field.name, field.default)
+        if isinstance(field.default, str):
+            if not isinstance(value, str):
+                raise ValueError(f"{field.name} must be text")
+        else:
+            kind: Any = type(field.default)  # bool, int or float
+            value = kind(value)
+        values[field.name] = value
+    return LedSettings(**values)
 
 
 def _restart_process() -> None:
@@ -794,8 +809,8 @@ class ConfigUiOutput(Output):
 
         @bp.post("/api/preview/pixoo")
         def preview_pixoo():
-            """Run an uploaded test image through mediainfo.imaging.led_image's
-            pipeline using the *currently-edited* form settings (sent as a
+            """Run an uploaded test image through the same pipeline as the
+            device (mediainfo.imaging.led_render) using the *currently-edited* form settings (sent as a
             JSON string alongside the file, not read from config.yaml), so
             changing a setting and previewing doesn't require saving first.
             Returns the original/cropped/final/final-upscaled stages as
@@ -831,35 +846,18 @@ class ConfigUiOutput(Output):
                 if not isinstance(opts, dict):
                     raise ValueError
                 size = int(opts.get("size", 64))
-                palette = int(opts.get("palette_size", 24))
-                logo_area = float(opts.get("max_logo_area_percent", 25))
-                mode = opts.get("pixoo16_profile", "legacy")
-                if not 1 <= size <= 256 or not 2 <= palette <= 256 or mode not in MODES:
+                led = _led_settings_from_form(opts)
+                if (
+                    not 1 <= size <= 256
+                    or not 2 <= led.palette_size <= 256
+                    or led.pixoo16_profile not in MODES
+                ):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
                 return jsonify(ok=False, error="Invalid display settings"), 400
-            crop_strategy = opts.get("crop_strategy", "automatic")
 
-            text_cleaned, _decision = maybe_remove_text(
-                original,
-                target_size=size,
-                enabled=bool(opts.get("text_detection_enabled", False)),
-                model_path=opts.get("text_detection_model_path", ""),
-                remove_small_text=bool(opts.get("remove_small_text", True)),
-                preserve_large_logos=bool(opts.get("preserve_large_logos", True)),
-                removal_method=opts.get("text_removal_method", "inpaint"),
-                max_logo_area_percent=logo_area,
-                crop_strategy=crop_strategy,
-            )
-            options: dict[str, Any] = dict(
-                crop_strategy=crop_strategy,
-                palette_size=palette,
-                dithering=opts.get("dithering", "none"),
-                contrast_boost=opts.get("contrast_boost", "medium"),
-                saturation_boost=opts.get("saturation_boost", "medium"),
-                dark_image_boost=bool(opts.get("dark_image_boost", True)),
-                pixel_art_mode=bool(opts.get("pixel_art_mode", True)),
-            )
+            rendered = render_led(original, size, led, all_profiles=True)
+            final, cropped, comparison = rendered.final, rendered.cropped, rendered.comparison
 
             def _png_b64(image: Image.Image) -> str:
                 buf = io.BytesIO()
@@ -867,14 +865,6 @@ class ConfigUiOutput(Output):
                 return base64.b64encode(buf.getvalue()).decode("ascii")
 
             extra = {}
-            comparison = compare(text_cleaned, **options) if size == 16 else None
-            if comparison and mode != "legacy":
-                cropped = comparison.crop
-                final = comparison.frames[comparison.best if mode == "auto" else mode]
-            else:
-                cropped = _crop_square(text_cleaned, crop_strategy)
-                final = prepare_led_image(text_cleaned, size=size, **options)
-
             action = request.form.get("action", "preview")
             if comparison:
                 ip = str(opts.get("ip") or "").strip()

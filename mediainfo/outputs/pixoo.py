@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, Hashable
+from typing import Callable, Hashable
 
 import requests
 from flask import Blueprint, Response
@@ -29,16 +29,15 @@ from mediainfo.config import Pixoo16Config, PixooConfig
 from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
 from mediainfo.imaging import small_font, word_clock
 from mediainfo.imaging.colors import dominant_colors
-from mediainfo.imaging.led_image import prepare_led_image
-from mediainfo.imaging.pixoo16 import MODES, compare, pin_path
+from mediainfo.imaging.led_render import LedSettings, render_led
+from mediainfo.imaging.pixoo16 import MODES, pin_path
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs.base import Output
-from mediainfo.imaging.text_removal import maybe_remove_text
 from mediainfo.imaging.transforms import parse_pipeline
 
 logger = logging.getLogger(__name__)
 
-# Bump when mediainfo.imaging.led_image's pipeline logic changes in a way that
+# Bump when mediainfo.imaging.led_render's pipeline logic changes in a way that
 # should invalidate previously cached derivatives, even though none of the
 # user-facing settings below changed.
 _LED_PIPELINE_VERSION = 1
@@ -801,40 +800,22 @@ class PixooOutput(Output):
         )
         return needed <= 3 and not too_long
 
+    def _led_settings(self, size: int) -> LedSettings:
+        settings = LedSettings.from_config(self.config)
+        if not size == self.config.size == 16:
+            # The profiles are for a whole 16x16 screen only.
+            settings = dataclasses.replace(settings, pixoo16_profile="legacy")
+        return settings
+
     def _build_led_image(self, img: Image.Image, size: int | None = None) -> tuple:
-        """The get_derived_path build callback: optional text removal, then
-        the LED-preparation pipeline. Returns (image, decision-record) so
-        the text-removal decision (if the stage ran) is persisted as a
-        `{cache_key}.json` sidecar next to the cached derivative.
+        """The get_derived_path build callback. Returns (image,
+        decision-record) so the text-removal decision (if the stage ran) is
+        persisted as a `{cache_key}.json` sidecar next to the cached
+        derivative.
         """
         size = size or self.config.size
-        img, decision = maybe_remove_text(
-            img,
-            target_size=size,
-            enabled=self.config.text_detection_enabled,
-            model_path=self.config.text_detection_model_path,
-            remove_small_text=self.config.remove_small_text,
-            preserve_large_logos=self.config.preserve_large_logos,
-            removal_method=self.config.text_removal_method,
-            max_logo_area_percent=self.config.max_logo_area_percent,
-            crop_strategy=self.config.crop_strategy,
-        )
-        settings: dict[str, Any] = dict(
-            crop_strategy=self.config.crop_strategy,
-            palette_size=self.config.palette_size,
-            dithering=self.config.dithering,
-            contrast_boost=self.config.contrast_boost,
-            saturation_boost=self.config.saturation_boost,
-            dark_image_boost=self.config.dark_image_boost,
-            pixel_art_mode=self.config.pixel_art_mode,
-        )
-        mode = self.config.pixoo16_profile
-        if size == self.config.size == 16 and mode != "legacy":
-            result = compare(img, **settings)
-            final = result.frames[result.best if mode == "auto" else mode]
-        else:
-            final = prepare_led_image(img, size=size, **settings)
-        return final, decision
+        rendered = render_led(img, size, self._led_settings(size))
+        return rendered.final, rendered.text_decision
 
     def _led_cache_key(self, size: int | None = None) -> str:
         """Stable hash of every setting that affects _build_led_image's
@@ -842,25 +823,11 @@ class PixooOutput(Output):
         pipeline's own logic) invalidates the cached derivative, and
         unrelated instances/settings never collide on the same file.
         """
-        spec = {
-            "version": _LED_PIPELINE_VERSION,
-            "size": size or self.config.size,
-            "crop_strategy": self.config.crop_strategy,
-            "palette_size": self.config.palette_size,
-            "dithering": self.config.dithering,
-            "contrast_boost": self.config.contrast_boost,
-            "saturation_boost": self.config.saturation_boost,
-            "dark_image_boost": self.config.dark_image_boost,
-            "pixel_art_mode": self.config.pixel_art_mode,
-            "text_detection_enabled": self.config.text_detection_enabled,
-            "text_detection_model_path": self.config.text_detection_model_path,
-            "remove_small_text": self.config.remove_small_text,
-            "preserve_large_logos": self.config.preserve_large_logos,
-            "text_removal_method": self.config.text_removal_method,
-            "max_logo_area_percent": self.config.max_logo_area_percent,
-        }
-        if (size or self.config.size) == self.config.size == 16:
-            spec["pixoo16_profile"] = self.config.pixoo16_profile
+        size = size or self.config.size
+        spec = dataclasses.asdict(self._led_settings(size))
+        if not size == self.config.size == 16:
+            del spec["pixoo16_profile"]
+        spec.update(version=_LED_PIPELINE_VERSION, size=size)
         return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:16]
 
     def _post(self, payload: dict) -> dict:

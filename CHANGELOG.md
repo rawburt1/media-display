@@ -24,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - The web and themes outputs now end their rotation threads on shutdown, before
   the themes output removes its temporary files. An unexpected error no longer
   stops theme rotation for good.
+- The Pixoo preview on the config page and the Pixoo itself now draw pictures
+  with the same code, so a setting can't affect only one of them. Text removal
+  no longer sees colours hidden under transparent parts of a picture.
 - With Pixoo text removal on, the image cache could return the metadata file
   instead of the image.
 - A failed write while refreshing the unified media data cache no longer

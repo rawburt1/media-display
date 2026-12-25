@@ -312,7 +312,7 @@ def test_update_only_prepares_image_once_for_repeated_calls(tmp_path):
     with (
         patch.object(output, "_post"),
         patch(
-            "mediainfo.outputs.pixoo.prepare_led_image", side_effect=_passthrough_prepare
+            "mediainfo.imaging.led_render.prepare_led_image", side_effect=_passthrough_prepare
         ) as mock_prepare,
     ):
         output.update(_now_playing(), _artwork(), img_path)
@@ -330,7 +330,7 @@ def test_update_reprocesses_when_settings_change(tmp_path):
         patch.object(output_a, "_post"),
         patch.object(output_b, "_post"),
         patch(
-            "mediainfo.outputs.pixoo.prepare_led_image", side_effect=_passthrough_prepare
+            "mediainfo.imaging.led_render.prepare_led_image", side_effect=_passthrough_prepare
         ) as mock_prepare,
     ):
         output_a.update(_now_playing(), _artwork(), img_path)

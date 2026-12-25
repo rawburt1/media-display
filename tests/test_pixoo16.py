@@ -1,6 +1,8 @@
 """Profile selection, preview and device delivery must agree down to the pixel."""
 
 import base64
+import dataclasses
+import datetime
 import io
 import json
 import threading
@@ -16,6 +18,7 @@ from mediainfo.config import Config, ConfigUiConfig, Pixoo16Config, PixooConfig
 from mediainfo.configui.config_schema import _build_schema
 from mediainfo.configui.config_store import ConfigStore
 from mediainfo.configui.output import ConfigUiOutput
+from mediainfo.imaging.led_render import LedSettings, render_led
 from mediainfo.imaging.pixoo16 import PROFILES, _remove_specks, compare, subject_crop
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs.pixoo import Pixoo16Output, PixooOutput
@@ -103,12 +106,14 @@ def studio(tmp_path):
     path = tmp_path / "cover.png"
     cover().save(path)
 
-    def preview(mode, action="preview"):
+    def preview(mode, action="preview", path=path, **settings):
         return app.test_client().post(
             "/config/api/preview/pixoo",
             data={
                 "file": (io.BytesIO(path.read_bytes()), "cover.png"),
-                "settings": json.dumps({"size": 16, "ip": "device", "pixoo16_profile": mode}),
+                "settings": json.dumps(
+                    {"size": 16, "ip": "device", "pixoo16_profile": mode, **settings}
+                ),
                 "action": action,
             },
             headers={"X-Requested-With": "XMLHttpRequest"},
@@ -132,6 +137,121 @@ def test_preview_matches_wifi_payload(studio, mode):
         )
     gif = next(c.args[0] for c in post.call_args_list if c.args[0]["Command"] == "Draw/SendHttpGif")
     assert gif["PicWidth"] == 16 and base64.b64decode(gif["PicData"]) == pixels
+
+
+def _sent_pixels(output, path):
+    with patch.object(output, "_post", return_value={}) as post:
+        output.update(
+            NowPlaying(source="kodi", media_type="music", title="Test"),
+            Artwork(url="file://cover.png"),
+            path,
+        )
+    (gif,) = [c.args[0] for c in post.call_args_list if c.args[0]["Command"] == "Draw/SendHttpGif"]
+    return gif["PicWidth"], base64.b64decode(gif["PicData"])
+
+
+@pytest.mark.parametrize("transparent", [False, True])
+@pytest.mark.parametrize(
+    "size, mode", [(16, "legacy"), (16, "auto"), (16, "icon"), (64, "legacy"), (64, "neon")]
+)
+def test_preview_and_device_agree(studio, tmp_path, size, mode, transparent):
+    cache, path, preview = studio
+    if transparent:
+        # Hidden colour under the transparent part must not show anywhere.
+        image = Image.new("RGBA", (200, 200), (255, 0, 0, 0))
+        ImageDraw.Draw(image).rectangle((60, 60, 140, 140), fill=(0, 90, 200, 255))
+        path = tmp_path / "logo.png"
+        image.save(path)
+    settings = dict(palette_size=6, dithering="ordered", contrast_boost="high")
+    data = preview(mode, path=path, size=size, **settings).get_json()
+    if size == 16:
+        output = Pixoo16Output(Pixoo16Config(ip="device", pixoo16_profile=mode, **settings), cache)
+    else:
+        # A profile left over from an old config does nothing on the big one.
+        output = PixooOutput(PixooConfig(ip="device", pixoo16_profile=mode, **settings), cache)
+    final = Image.open(io.BytesIO(base64.b64decode(data["final"]))).convert("RGB")
+    assert final.size == (size, size)
+    assert _sent_pixels(output, path) == (size, final.tobytes())
+
+
+# A changed value for every setting, so that a new one can't be forgotten.
+_CHANGED = {
+    "crop_strategy": "center",
+    "palette_size": 7,
+    "dithering": "ordered",
+    "contrast_boost": "high",
+    "saturation_boost": "off",
+    "dark_image_boost": False,
+    "pixel_art_mode": False,
+    "text_detection_enabled": True,
+    "text_detection_model_path": "/models/east.pb",
+    "remove_small_text": False,
+    "preserve_large_logos": False,
+    "text_removal_method": "crop_preference",
+    "max_logo_area_percent": 12.5,
+    "pixoo16_profile": "neon",
+}
+
+
+def test_led_settings_have_the_config_defaults():
+    assert set(_CHANGED) == {f.name for f in dataclasses.fields(LedSettings)}
+    assert LedSettings.from_config(PixooConfig()) == LedSettings()
+    assert LedSettings.from_config(Pixoo16Config()) == LedSettings()
+
+
+@pytest.mark.parametrize("name", _CHANGED)
+def test_every_setting_reaches_device_preview_and_cache_key(studio, name):
+    cache, path, preview = studio
+    changed = {name: _CHANGED[name]}
+    default = Pixoo16Output(Pixoo16Config(ip="device"), cache)
+    output = Pixoo16Output(Pixoo16Config(ip="device", **changed), cache)
+    assert output._led_cache_key() != default._led_cache_key()
+
+    used = []
+
+    def spy(image, size, settings, **kwargs):
+        used.append((size, settings))
+        return render_led(image, size, LedSettings(), **kwargs)
+
+    with (
+        patch("mediainfo.outputs.pixoo.render_led", spy),
+        patch("mediainfo.configui.output.render_led", spy),
+    ):
+        output._build_led_image(cover())
+        assert preview("legacy", **changed).status_code == 200
+    assert used == [(16, dataclasses.replace(LedSettings(), **changed))] * 2
+
+
+def test_cache_keys_are_unchanged(tmp_path):
+    """Or every saved picture would be drawn again after an upgrade."""
+    cache = ImageCache(tmp_path)
+    small = Pixoo16Output(Pixoo16Config(pixoo16_profile="auto"), cache)
+    assert small._led_cache_key() == "86be1ee95d221765"
+    big = PixooOutput(PixooConfig(), cache)
+    assert big._led_cache_key() == "cbaf239964a451bb"
+    assert big._led_cache_key(48) == "6da0aadedcaaebe7"
+
+
+@pytest.mark.parametrize(
+    "bad", [{"palette_size": 1}, {"palette_size": None}, {"dithering": []}, {"size": 0}]
+)
+def test_preview_rejects_bad_settings(studio, bad):
+    response = studio[2]("legacy", **bad)
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "Invalid display settings"
+
+
+def test_digit_clock_replaces_the_picture_when_idle(studio):
+    cache, path, _ = studio
+    output = Pixoo16Output(Pixoo16Config(ip="device", idle_clock=True), cache)
+    output._now = lambda: datetime.datetime(2026, 1, 1, 12, 34)
+    _, picture = _sent_pixels(output, path)
+    with patch.object(output, "_post", return_value={}) as post:
+        output.on_idle()
+    (gif,) = [c.args[0] for c in post.call_args_list if c.args[0]["Command"] == "Draw/SendHttpGif"]
+    pixels = base64.b64decode(gif["PicData"])
+    assert gif["PicWidth"] == 16 and len(pixels) == 16 * 16 * 3
+    assert any(pixels) and pixels != picture
 
 
 def test_pin_and_reset_override_cached_render(studio):
