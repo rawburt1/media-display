@@ -2,6 +2,12 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# Hand freed picture memory back to the system. Without this glibc keeps it
+# in a pool per thread, and decoding ~20 megapixel wallpapers on many threads
+# grew the app to several GB.
+ENV MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
