@@ -115,6 +115,7 @@ class _RecordingCache:
         self.slow_seconds = slow_seconds
         self.raise_for_url = raise_for_url
         self.slow_started = threading.Event()
+        self.release = threading.Event()
 
     def get_path(self, artwork, tier="default"):
         self.calls.append((artwork.url, tier))
@@ -122,7 +123,7 @@ class _RecordingCache:
             raise RuntimeError("simulated download failure")
         if artwork.url == self.slow_url:
             self.slow_started.set()
-            time.sleep(self.slow_seconds)
+            self.release.wait(self.slow_seconds)
         return f"/cache/{artwork.url}"
 
 
@@ -174,8 +175,13 @@ def test_prefetch_images_fetches_concurrently_not_one_at_a_time():
     ]
 
     start = time.monotonic()
-    pipeline.enrich_item(item)
-    elapsed = time.monotonic() - start
+    try:
+        pipeline.enrich_item(item)
+        elapsed = time.monotonic() - start
+    finally:
+        # The download pool is shared: don't leave one of its threads busy
+        # for the tests that follow.
+        cache.release.set()
 
     assert elapsed < 1.0  # gave up waiting on the slow one well before its 5s sleep
     assert cache.slow_started.wait(timeout=1)  # sanity: the slow fetch did start
