@@ -23,8 +23,13 @@ from mediainfo.stores.history import PlaybackHistory
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _ArtworkPipeline
 from mediainfo.orchestrator_idle import _IdleBatchManager
-from mediainfo.orchestrator_polling import _group_accepts
-from mediainfo.orchestrator_state import _RouteGroup, _Transition, build_groups, classify
+from mediainfo.orchestrator_state import (
+    _RouteGroup,
+    _Transition,
+    build_groups,
+    classify,
+    route_item,
+)
 from mediainfo.output_filter import passes_filter
 from mediainfo.outputs.base import Output
 
@@ -60,9 +65,7 @@ class _RoutingEngine:
         # given identity this tick, not just whichever group happens to be
         # first to enrich (and therefore log) it - see
         # _ArtworkPipeline.prepare_item.
-        routed_by_group = [
-            next((r for r in results if _group_accepts(group, r)), None) for group in self.groups
-        ]
+        routed_by_group = [route_item(group.signature, results)[0] for group in self.groups]
         # Only worth computing when there's a store to record into -
         # history=None (see HistoryConfig.enabled) means it's pure
         # overhead every tick otherwise.

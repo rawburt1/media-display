@@ -186,6 +186,7 @@ function renderFromHash() {
   var parsed = parseHash();
   currentSection = parsed.section;
   currentParam = parsed.param;
+  if (!simulationOpen()) stopSimulation();
   // A component detail page highlights whichever category nav button it
   // belongs to (set by renderComponentDetail() once it knows the
   // component) rather than a dedicated "component" nav entry, which
@@ -205,6 +206,7 @@ function renderFromHash() {
 // viewing that sub-view, same as it did when each was a top-level section.
 function subsectionTitle(section, param) {
   if (section === 'dashboard' && param === 'pipeline') return 'Pipeline';
+  if (section === 'dashboard' && param === 'test') return 'Test mode';
   if (section === 'library' && param === 'history') return 'History';
   if (section === 'displays' && param === 'clients') return 'Connected screens';
   return SECTION_TITLES[section] || '';
@@ -233,7 +235,7 @@ window.addEventListener('beforeunload', function(e) {
 });
 
 function renderSection(name, param) {
-  if (name === 'dashboard') { if (param === 'pipeline') renderPipeline(); else renderDashboard(); }
+  if (name === 'dashboard') { if (param === 'pipeline') renderPipeline(); else if (param === 'test') renderSimulation(); else renderDashboard(); }
   else if (name === 'displays' && param === 'clients') renderClientsSection();
   else if (CATEGORY_SECTIONS.indexOf(name) !== -1) renderCategorySection(name);
   else if (name === 'library') renderLibrarySection(param);
@@ -321,6 +323,7 @@ function dashboardSubnavHtml(active) {
   return subnavChips([
     { href: '#dashboard', label: 'Overview', active: active === 'dashboard' },
     { href: '#dashboard/pipeline', label: 'Pipeline', active: active === 'pipeline' },
+    { href: '#dashboard/test', label: 'Test mode', active: active === 'test' },
   ]);
 }
 
@@ -381,7 +384,7 @@ function renderDashboard() {
 function fetchDashboard() {
   return apiFetch('/api/ui/dashboard').then(function(r) { return r.json(); }).then(function(data) {
     dashboardData = data;
-    if (currentSection === 'dashboard') renderDashboard();
+    if (currentSection === 'dashboard' && !currentParam) renderDashboard();
   }).catch(function() {});
 }
 

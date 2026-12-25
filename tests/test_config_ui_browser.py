@@ -185,3 +185,42 @@ def test_hitster_button_clears_the_led_preview_at_once(page):  # noqa: F811
     page.evaluate("ledNow = {previews: [], version: 1, source: 'pixoo16/0'}")
     page.evaluate("toggleHitsterSafe()")
     assert page.evaluate("ledNow") is None
+
+
+def test_test_mode(page, tmp_path):  # noqa: F811
+    open_ui(page, "dashboard")
+    page.evaluate("SIM_STEP_MS = 150")
+    page.click("text=Test mode")
+    page.wait_for_selector("text=Step 1 of 5")
+    assert "simulated" in page.inner_text("#section-dashboard .lede")
+    assert page.is_disabled("#sim-prev")
+    page.screenshot(path=tmp_path / "sim.png")
+    page.click("#sim-play")
+    page.wait_for_selector("text=Step 5 of 5", timeout=5000)
+    assert page.inner_text("#sim-play") == "Play" and page.is_disabled("#sim-next")
+    assert "Next try in 2 seconds" in page.inner_text(".sim-screen >> nth=0")
+
+    # Another tab has its own step.
+    other = page.context.browser.new_page()
+    other.goto(f"{page.base_url}/config/#dashboard/test", wait_until="networkidle")
+    other.wait_for_selector("text=Step 1 of 5")
+    page.evaluate("fetchDashboard()")  # the regular refresh leaves the view alone
+    page.wait_for_timeout(200)
+    assert page.is_visible("text=Step 5 of 5")
+
+    # An error can be recovered from.
+    page.route("**/api/simulation*", lambda route: route.abort())
+    page.click("#sim-prev")
+    page.wait_for_selector("text=Try Start over", timeout=3000)
+    page.unroute("**/api/simulation*")
+    page.click("text=Start over >> nth=0")
+    page.wait_for_selector("text=Step 1 of 5", timeout=3000)
+
+    # Closing cancels the timer and a reply on its way.
+    page.evaluate("SIM_STEP_MS = 100000")
+    page.click("#sim-play")
+    page.wait_for_function("simTimer !== null")
+    page.click("text=Close")
+    page.wait_for_function("simTimer === null && simAbort === null && !simPlaying")
+    page.wait_for_selector("#sim-body", state="detached", timeout=3000)
+    assert [e for e in page.console_errors if "ERR_FAILED" not in e] == []

@@ -67,6 +67,7 @@ from mediainfo.config import (
 )
 from mediainfo.config_backup import list_backups
 from mediainfo.imaging.led_render import LedSettings, render_led
+from mediainfo.configui.simulation import SCENARIO, STEP_COUNT, simulate
 from mediainfo.led_screens import LedScreens
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.stores.history import PlaybackHistory
@@ -547,6 +548,17 @@ class ConfigUiOutput(Output):
             components = self._build_ui_components()
             pipeline = build_pipeline(components)
             return jsonify([dataclasses.asdict(pipeline)])
+
+        @bp.get("/api/simulation")
+        def simulation():
+            """Test mode - see simulation.py. Knows only its own steps."""
+            step = request.args.get("step", "")
+            known = request.args.get("scenario") == SCENARIO and step in {
+                str(n + 1) for n in range(STEP_COUNT)
+            }
+            if not known:
+                return jsonify(ok=False, error="Unknown scenario or step"), 400
+            return jsonify(ok=True, **simulate(int(step)))
 
         @bp.get("/api/ui/dashboard")
         def ui_dashboard():

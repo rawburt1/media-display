@@ -149,6 +149,20 @@ class _Transition(enum.Enum):
     NEW_ITEM = enum.auto()
 
 
+def route_item(
+    rules: ContentRules, results: List[NowPlaying]
+) -> "tuple[Optional[NowPlaying], Optional[str]]":
+    """The first of `results` (highest priority first) that `rules` accept,
+    and why an earlier one was turned down, if one was."""
+    rejection = None
+    for item in results:
+        reason = rules.rejection(item)
+        if reason is None:
+            return item, rejection
+        rejection = rejection or reason
+    return None, rejection
+
+
 def build_groups(outputs: List[Output]) -> List[_RouteGroup]:
     """Group outputs by their content-rule signature. Outputs are fixed for
     the life of the process (see __main__.py), so this is computed once.

@@ -374,3 +374,9 @@ body.nav-open #sidebar {
 .led-compare img { display: block; width: 100%; aspect-ratio: 1 / 1; image-rendering: pixelated; border-radius: 6px; }
 .led-compare figcaption { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
 @media (max-width: 560px) { .led-compare { grid-template-columns: minmax(0, 320px); } }
+
+/* Dashboard > Test mode */
+.sim-screens { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+.sim-picture { display: flex; align-items: center; justify-content: center; aspect-ratio: 1 / 1; max-width: 240px;
+  margin-bottom: 8px; padding: 0; text-align: center; background: #000; color: #c3cad9; border-radius: 6px; overflow: hidden; }
+.sim-picture img { width: 100%; image-rendering: pixelated; }
