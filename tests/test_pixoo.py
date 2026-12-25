@@ -1257,6 +1257,20 @@ def test_pic_id_resets_only_every_32_frames(tmp_path):
     assert ids == list(range(1, _PIC_ID_LIMIT + 1)) + [1]
 
 
+def test_16x16_frame_reenters_the_channel_before_every_frame(tmp_path):
+    output = PixooOutput(_config(size=16), _cache(tmp_path))
+    # Even when the device says it is on the right channel already: it can
+    # be stuck on an old picture there.
+    sent, post = _device(channel=3)
+    with patch.object(output, "_post", side_effect=post):
+        output.on_idle()
+        output.on_idle()
+    steps = [(p["Command"], p.get("SelectIndex", p.get("PicID"))) for p in sent]
+    switch = [("Channel/SetIndex", 0), ("Channel/SetIndex", 3)]
+    assert steps[:4] == [*switch, ("Draw/ResetHttpGifId", None), ("Draw/SendHttpGif", 1)]
+    assert steps[-3:] == [*switch, ("Draw/SendHttpGif", 2)]
+
+
 def test_pic_id_resets_after_a_failed_send(tmp_path):
     import requests
 

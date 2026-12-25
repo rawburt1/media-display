@@ -62,6 +62,14 @@ _CUSTOM_CHANNEL_INDEX = 3
 # makes the screen flash its stored picture in between.
 _PIC_ID_LIMIT = 32
 
+# The Pixoo 16x16 can keep showing an old picture while it accepts every new
+# frame. On a real one only leaving the custom channel and coming back right
+# before a frame made that frame show every time, so that is done before each
+# one, at the cost of a brief flash of the channel's stored picture. The
+# device needs a moment for each switch.
+_FACES_CHANNEL_INDEX = 0
+_CHANNEL_SWITCH_SECONDS = 0.5
+
 # outputs.pixoo.music_layout: "full" = the album art fills the screen;
 # "split" = artist and title on top, the album art in the bottom left quarter,
 # a round clock in the bottom right; "banner" = the album art fills the
@@ -554,11 +562,7 @@ class PixooOutput(Output):
             self._play_gif(frames, speed, texts)
             return
         try:
-            # Back to the custom channel if the device left it - see
-            # _CUSTOM_CHANNEL_INDEX for why this can't just be assumed.
-            channel = (self._post({"Command": "Channel/GetIndex"}) or {}).get("SelectIndex")
-            if channel != _CUSTOM_CHANNEL_INDEX:
-                self._post({"Command": "Channel/SetIndex", "SelectIndex": _CUSTOM_CHANNEL_INDEX})
+            self._select_custom_channel()
             if self._pic_id is None or self._pic_id >= _PIC_ID_LIMIT:
                 self._post({"Command": "Draw/ResetHttpGifId"})
                 self._pic_id = 0
@@ -603,6 +607,19 @@ class PixooOutput(Output):
             self._pic_id = None
             self._texts_active = True
             raise
+
+    def _select_custom_channel(self) -> None:
+        """Make the device ready to show the next frame."""
+        if self.config.size == 16:
+            for index in (_FACES_CHANNEL_INDEX, _CUSTOM_CHANNEL_INDEX):
+                self._post({"Command": "Channel/SetIndex", "SelectIndex": index})
+                time.sleep(_CHANNEL_SWITCH_SECONDS)
+            return
+        # Back to the custom channel if the device left it - see
+        # _CUSTOM_CHANNEL_INDEX for why this can't just be assumed.
+        channel = (self._post({"Command": "Channel/GetIndex"}) or {}).get("SelectIndex")
+        if channel != _CUSTOM_CHANNEL_INDEX:
+            self._post({"Command": "Channel/SetIndex", "SelectIndex": _CUSTOM_CHANNEL_INDEX})
 
     def _play_gif(
         self, frames: list[Image.Image], speed: int, texts: list[ScrollText] | None
