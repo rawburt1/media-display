@@ -389,8 +389,8 @@ def _start_and_wire(
                 start = getattr(source, "start", None)
                 if start is not None:
                     start()
-            if previous and previous.orch.get_hitster_safe():
-                target.set_hitster_safe(True)
+            if previous:
+                target.share_hitster_safe(previous.orch)
             attach_services(outputs, bindings)
             target.start(manage_sources=False)
         except Exception:

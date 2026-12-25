@@ -140,6 +140,11 @@ class _IdleBatchManager:
             self._pushed = set()
             self.last_batch_fetch = None
 
+    def forget_pushed(self, indices: List[int]) -> None:
+        """Give these outputs a wallpaper on the next show(), even if they
+        already got one from the current batch."""
+        self._pushed.difference_update(indices)
+
     def show(self, now: float, notify_indices: set, wallpaper_indices: set) -> None:
         """Show idle wallpapers on the given outputs.
 

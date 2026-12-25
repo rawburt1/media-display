@@ -241,6 +241,22 @@ class _RoutingEngine:
         ]
         return max(0.0, min(remaining)) if remaining else None
 
+    def forget_music(self) -> None:
+        """Let go of current songs at once, without the nothing-playing grace
+        period, after Hitster-safe mode was switched. Groups showing something
+        else are left alone. If the song may be shown, it returns as new."""
+        for group in self.groups:
+            if group.current is not None and group.current.media_type == "music":
+                self._reset(group)
+                self._idle.forget_pushed(group.output_indices)
+
+    @staticmethod
+    def _reset(group: _RouteGroup) -> None:
+        group.current = None
+        group.rotation_state = {}
+        group.filtered_outputs = set()
+        group.nothing_playing_since = None
+
     def _handle_nothing_playing(self, group: _RouteGroup) -> None:
         if group.current is not None:
             now = time.monotonic()
@@ -251,10 +267,7 @@ class _RoutingEngine:
                 # nothing_playing_grace_seconds above.
                 return
             logger.info("Nothing playing; switching outputs to idle")
-            group.current = None
-            group.rotation_state = {}
-            group.filtered_outputs = set()
-            group.nothing_playing_since = None
+            self._reset(group)
         # Idle wallpapers themselves are pushed at the end of tick() (see
         # _show_idle), once every group has settled.
 

@@ -50,7 +50,7 @@ class OrchestratorCommands:
     docs/architecture-usability-review-2026-07.md), grouped into one
     handle instead of four loose AppServices fields - "already a de-facto
     command bus of threading.Events" per that review (see
-    Orchestrator._hitster_safe_lock/_refresh_artwork_requested/
+    Orchestrator._hitster/_refresh_artwork_requested/
     _rotate_now_requested). Every field is a bound method off the running
     Orchestrator, safe to call from any thread (see each method's own
     docstring on Orchestrator) - this only narrows *which* methods an

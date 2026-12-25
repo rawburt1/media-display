@@ -67,7 +67,6 @@ class _ArtworkPipeline:
         enrichment_budget_seconds: float = 45,
     ):
         self.is_current: Callable[[int], bool] = lambda _: True
-        self.music_hidden: Callable[[], bool] = lambda: False
         self.enrichment_budget_seconds = enrichment_budget_seconds
         self.background: Optional[Callable[[NowPlaying], None]] = None
         self.enrichers = enrichers
@@ -326,10 +325,7 @@ class _ArtworkPipeline:
                 logger.exception("Failed to fetch artwork %s", artwork.url)
                 continue
             if self.is_current(index):
-                if item.media_type == "music" and self.music_hidden():
-                    output.on_idle()
-                else:
-                    output.update(item, artwork, path)
+                output.update(item, artwork, path)
             return
         logger.warning(
             "No fetchable artwork for %s (%d candidate(s) all failed) - clearing output to idle",

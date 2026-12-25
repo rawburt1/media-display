@@ -17,9 +17,18 @@ from typing import Callable, Optional
 
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _ArtworkPipeline
+from mediainfo.orchestrator_state import HitsterState
 
 logger = logging.getLogger(__name__)
-Action = Callable[[], None]
+
+
+@dataclass
+class Action:
+    run: Callable[[], None]
+    # Shows a song, so Hitster-safe mode must be able to stop it.
+    music: bool = False
+    # Leaves nothing of the previous item on the output.
+    replaces: bool = True
 
 
 @dataclass
@@ -100,17 +109,31 @@ class OutputWorker:
 
     The owner stages metadata and image actions together before flushing.
     Schedule ticks are independent and cannot evict a waiting frame.
+
+    hide_music() may be called from any thread. The clearing it asks for runs
+    right after the call in flight, and no newer frame can evict it.
     """
 
-    def __init__(self, index: int, done: SimpleQueue[Delivery], wake: threading.Event):
+    def __init__(
+        self,
+        index: int,
+        done: SimpleQueue[Delivery],
+        wake: threading.Event,
+        hitster: HitsterState,
+        clear: Callable[[], None],
+    ):
         self.index = index
         self.done = done
         self.wake = wake
         self.staged: list[Action] = []
-        self.schedule: Optional[Action] = None
+        self.schedule: Optional[Callable[[], None]] = None
+        self._hitster = hitster
+        self._clear = clear
+        self._clear_music = False
+        self._running_music = False
         self._condition = threading.Condition()
         self._pending: list[Action] = []
-        self._tick: Optional[Action] = None
+        self._tick: Optional[Callable[[], None]] = None
         self._closed = False
         self.revision = 0
         self._running = 0
@@ -128,7 +151,53 @@ class OutputWorker:
 
     def current(self) -> bool:
         with self._condition:
-            return not self._closed and self._running == self.revision
+            return (
+                not self._closed
+                and self._running == self.revision
+                and not (self._running_music and self._hitster.enabled())
+            )
+
+    def hide_music(self) -> None:
+        with self._condition:
+            self._clear_music = True
+            self._pending = [action for action in self._pending if not action.music]
+            if self._running_music:
+                # Stays invalid even if the mode is switched off again.
+                self.revision += 1
+            self._condition.notify()
+
+    def _run_clear(self) -> Optional[str]:
+        """Clear the output if it (still) shows music."""
+        if self.index not in self._hitster.showing_music:
+            return None
+        try:
+            self._clear()
+        except Exception as exc:
+            logger.exception("Could not hide music on output %d", self.index)
+            return str(exc) or type(exc).__name__
+        self._hitster.showing_music.discard(self.index)
+        return None
+
+    def _run_action(self, action: Action) -> None:
+        showing = self._hitster.showing_music
+        if not action.music:
+            action.run()
+            # A superseded action may have returned without sending anything.
+            if action.replaces and self.current():
+                showing.discard(self.index)
+            return
+        with self._condition:
+            # Checked under the lock hide_music() takes: either the action is
+            # skipped here, or hide_music() sees it running and clears after it.
+            if self._hitster.enabled() or self._running != self.revision:
+                return
+            self._running_music = True
+            showing.add(self.index)
+        try:
+            action.run()
+        finally:
+            with self._condition:
+                self._running_music = False
 
     def stop(self) -> None:
         with self._condition:
@@ -140,26 +209,32 @@ class OutputWorker:
         while True:
             with self._condition:
                 self._condition.wait_for(
-                    lambda: self._closed or self._tick is not None or bool(self._pending)
+                    lambda: (
+                        self._closed
+                        or self._clear_music
+                        or self._tick is not None
+                        or bool(self._pending)
+                    )
                 )
                 if self._closed:
                     return
                 tick, self._tick = self._tick, None
                 actions, self._pending = self._pending, []
+                clear, self._clear_music = self._clear_music, False
                 self._running = self.revision
+            error = self._run_clear() if clear else None
             if tick is not None:
                 try:
                     tick()
                 except Exception:
                     logger.exception("Schedule error on output %d", self.index)
-            if not actions:
+            if not actions and error is None:
                 continue
-            error = None
             for action in actions:
-                if not self.current():
+                if error is not None or not self.current():
                     break
                 try:
-                    action()
+                    self._run_action(action)
                 except Exception as exc:
                     logger.exception("Delivery error on output %d", self.index)
                     error = str(exc)

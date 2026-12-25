@@ -49,7 +49,7 @@ identifies this document's version. The rule mirrors config.yaml's
 | `poll_interval_seconds` | number | Current `poll_interval_seconds` config value. |
 | `rotation_interval_seconds` | number | Current `rotation_interval_seconds` config value. |
 | `now_playing` | object \| null | The current highest-priority bound item (pre-routing global winner - see `output_now_playing`-style per-output binding on each `outputs[]` entry for per-output routing setups). `null` when nothing is playing. Shape: `{"source", "media_type", "title", "subtitle", "images": [string, ...]}`. |
-| `hitster_safe` | boolean | Whether Hitster-safe mode (music titles hidden) is currently on. |
+| `hitster_safe` | boolean | Whether Hitster-safe mode (music titles hidden) is currently on. While it is, `now_playing` leaves out music, here and on each output. |
 | `sources` | array | One entry per registered source - see below. |
 | `outputs` | array | One entry per registered output type/instance - see below. |
 | `enrichers` | array | One entry per registered enricher - see below. |

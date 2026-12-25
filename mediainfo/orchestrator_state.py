@@ -12,7 +12,8 @@ from __future__ import annotations
 import dataclasses
 import enum
 import re
-from typing import Dict, List, Optional
+import threading
+from typing import Callable, Dict, List, Optional
 
 from mediainfo.models import NowPlaying
 from mediainfo.output_filter import ContentRules
@@ -55,6 +56,39 @@ def _strip_parenthetical(title: str) -> str:
         stripped = shorter
     stripped = re.sub(r"\s{2,}", " ", stripped).strip()
     return stripped or title.strip()
+
+
+class HitsterState:
+    """Hitster-safe mode, shared by every orchestrator a reload creates.
+
+    It lives as long as the outputs do, so a toggle that lands in the middle
+    of a reload isn't lost, whichever orchestrator it was sent to. Only the
+    orchestrator started last is told about changes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._enabled = False
+        self._listener: Optional[Callable[[bool], None]] = None
+        # Indices of outputs last sent music. Written by each output's worker.
+        self.showing_music: set = set()
+
+    def enabled(self) -> bool:
+        with self._lock:
+            return self._enabled
+
+    def set(self, enabled: bool) -> None:
+        with self._lock:
+            if enabled == self._enabled:
+                return
+            self._enabled = enabled
+            listener = self._listener
+        if listener is not None:
+            listener(enabled)
+
+    def listen(self, listener: Callable[[bool], None]) -> None:
+        with self._lock:
+            self._listener = listener
 
 
 @dataclasses.dataclass

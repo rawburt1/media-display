@@ -36,9 +36,9 @@ from mediainfo.orchestrator_health import _BackoffState, _HealthTracker
 from mediainfo.orchestrator_idle import _IdleBatchManager
 from mediainfo.orchestrator_polling import _SourcePoller
 from mediainfo.orchestrator_routing import _RoutingEngine
-from mediainfo.orchestrator_state import _RouteGroup, _strip_parenthetical
+from mediainfo.orchestrator_state import HitsterState, _RouteGroup, _strip_parenthetical
 from mediainfo.outputs.base import Output
-from mediainfo.playback_workers import EnrichmentJobs, OutputWorker, Delivery
+from mediainfo.playback_workers import Action, Delivery, EnrichmentJobs, OutputWorker
 from mediainfo.stores.poster_store import PosterStore
 from mediainfo.sources.base import MediaSource
 
@@ -112,11 +112,14 @@ class Orchestrator:
         # artists, albums) is treated as if nothing were playing on every
         # output - so the title/artist never leaks on screen during a game
         # of Hitster (or similar music-guessing games). Toggled cross-thread
-        # via the web output's UI, so it's guarded by its own lock rather
+        # via the web output's UI, so HitsterState has its own lock rather
         # than relying on the orchestrator thread being the only
         # reader/writer.
-        self._hitster_safe = False
-        self._hitster_safe_lock = threading.Lock()
+        self._hitster = HitsterState()
+        # Set on every change, so the poll loop drops the songs it holds and
+        # reads the sources again at once - see _on_hitster_changed().
+        self._hitster_changed = threading.Event()
+        self._hitster.listen(self._on_hitster_changed)
         # Set cross-thread (e.g. by an MQTT "refresh artwork" command) to
         # ask the next tick to re-enrich and re-push whatever is currently
         # playing - see request_artwork_refresh(). Checked and cleared on
@@ -198,13 +201,26 @@ class Orchestrator:
         return self._router.groups
 
     def get_hitster_safe(self) -> bool:
-        with self._hitster_safe_lock:
-            return self._hitster_safe
+        return self._hitster.enabled()
 
     def set_hitster_safe(self, enabled: bool) -> None:
-        with self._hitster_safe_lock:
-            self._hitster_safe = enabled
         logger.info("Hitster-safe mode %s", "enabled" if enabled else "disabled")
+        self._hitster.set(enabled)
+
+    def share_hitster_safe(self, previous: Orchestrator) -> None:
+        """Take over the mode from the orchestrator this one replaces. Call
+        before start(). Toggles sent to either one then apply to both."""
+        self._hitster = previous._hitster
+
+    def _on_hitster_changed(self, enabled: bool) -> None:
+        """Runs on the caller's thread. The outputs' own workers clear music,
+        so a slow source can't delay it. Only the poll thread touches the
+        route groups (see _tick)."""
+        self._hitster_changed.set()
+        if enabled:
+            for worker in list(self._workers.values()):
+                worker.hide_music()
+        self._wake.set()
 
     def request_artwork_refresh(self) -> None:
         """Ask the orchestrator to re-enrich and re-push artwork for
@@ -244,9 +260,15 @@ class Orchestrator:
         self._jobs = EnrichmentJobs(self._artwork, self._wake)
         self._artwork.background = self._jobs.submit
         for i in range(len(self.outputs)):
-            self._workers[i] = OutputWorker(i, self._delivered, self._wake)
+            self._workers[i] = OutputWorker(
+                i, self._delivered, self._wake, self._hitster, self.outputs[i].on_idle
+            )
         self._artwork.is_current = self._idle.is_current = lambda i: self._workers[i].current()
-        self._artwork.music_hidden = self.get_hitster_safe
+        self._hitster.listen(self._on_hitster_changed)
+        if self._hitster.enabled():
+            # A reload may have stopped the old workers before they cleared.
+            for worker in self._workers.values():
+                worker.hide_music()
         self._thread.start()
         self._watchdog_thread.start()
 
@@ -278,7 +300,7 @@ class Orchestrator:
                 # A completion wakes the owner without polling the sources
                 # again or resetting the poll interval.
                 self._collect_deliveries()
-                if time.monotonic() >= next_poll:
+                if self._hitster_changed.is_set() or time.monotonic() >= next_poll:
                     polling = True
                     self._tick()
                     self._flush()
@@ -370,6 +392,10 @@ class Orchestrator:
         self._maybe_purge_cache()
         self._maybe_check_alerts()
 
+        if self._hitster_changed.is_set():
+            self._hitster_changed.clear()
+            self._router.forget_music()
+
         if self._refresh_artwork_requested.is_set():
             self._refresh_artwork_requested.clear()
             self._refresh_artwork()
@@ -397,6 +423,9 @@ class Orchestrator:
                     self._safe_call(tick)
 
         results = self._poll_sources()
+        if self.get_hitster_safe():
+            # The mode may have been switched on while a slow source was read.
+            results = [r for r in results if r.media_type != "music"]
         if self._jobs is not None:
             results = copy.deepcopy(results)
         # Stripped here, once per poll result, rather than per group - so
@@ -532,7 +561,15 @@ class Orchestrator:
             return
         if index in self._workers:
             self._retries.pop(index, None)
-            self._workers[index].staged.append(partial(func, *args))
+            output = self.outputs[index]
+            self._workers[index].staged.append(
+                Action(
+                    partial(func, *args),
+                    music=any(isinstance(a, NowPlaying) and a.media_type == "music" for a in args),
+                    # Metadata alone leaves the old picture on an image output.
+                    replaces=func != output.on_new_item or not output.handles_images,
+                )
+            )
             return
         try:
             func(*args)
@@ -569,7 +606,15 @@ class Orchestrator:
         # The highest-priority bound item, for the payload's original
         # single now_playing field - with no filters configured (one
         # group) this is exactly the pre-routing global winner.
-        np = next((g.current for g in self._groups if g.current is not None), None)
+        hidden = self.get_hitster_safe()
+        # Read each group once: the poll thread may change it meanwhile.
+        current = [
+            None
+            if hidden and g.current is not None and g.current.media_type == "music"
+            else g.current
+            for g in self._groups
+        ]
+        np = next((item for item in current if item is not None), None)
         data = self._health.as_dict(now)
         data["poll_interval_seconds"] = self.poll_interval_seconds
         data["rotation_interval_seconds"] = self.rotation_interval_seconds
@@ -590,16 +635,16 @@ class Orchestrator:
         data["output_now_playing"] = {
             index: (
                 None
-                if group.current is None or index in group.filtered_outputs
+                if item is None or index in group.filtered_outputs
                 else {
-                    "source": group.current.source,
-                    "title": group.current.title,
-                    "subtitle": group.current.subtitle,
+                    "source": item.source,
+                    "title": item.title,
+                    "subtitle": item.subtitle,
                 }
             )
-            for group in self._groups
+            for group, item in zip(self._groups, current)
             for index in group.output_indices
         }
         data["idle_wallpapers_loaded"] = len(self._idle.images)
-        data["hitster_safe"] = self.get_hitster_safe()
+        data["hitster_safe"] = hidden
         return data
