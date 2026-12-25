@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- A music quiz on top of Hitster-safe mode (Dashboard > Quiz): the host reveals
+  the playing song's year, artist, title and cover one step at a time on a
+  separate page for the players. Off until `outputs.config[].quiz_password` is
+  set. See docs/quiz.md.
 - Display modes (Displays > Display mode): let chosen Pixoo, ESP32 and web
   displays complement each other while music or a film plays - cover or poster,
   a symbol with a progress bar, text with the time left, and lyrics or a

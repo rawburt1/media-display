@@ -17,7 +17,8 @@ from typing import Callable, List, Optional
 from mediainfo.diagnostics import HIDDEN_MUSIC
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_health import _BackoffState, _HealthTracker
-from mediainfo.orchestrator_state import _RouteGroup
+from mediainfo.orchestrator_state import _RouteGroup, _strip_parenthetical
+from mediainfo.quiz import Quiz
 from mediainfo.sources.base import MediaSource
 
 logger = logging.getLogger(__name__)
@@ -49,9 +50,11 @@ class _SourcePoller:
         get_hitster_safe: Callable[[], bool],
         backoff_initial_seconds: float,
         backoff_max_seconds: float,
+        quiz: Optional[Quiz] = None,
     ):
         self._health = health
         self._get_hitster_safe = get_hitster_safe
+        self.quiz = quiz
         self.backoff_initial_seconds = backoff_initial_seconds
         self.backoff_max_seconds = backoff_max_seconds
 
@@ -76,10 +79,15 @@ class _SourcePoller:
         active_source_name: Optional[str] = None
         unsatisfied = list(groups)
         rejections: List[Optional[str]] = [None] * len(groups)
+        # A running quiz needs its source's answer even if no group does, and
+        # before Hitster-safe mode drops it. Nobody else gets to see it.
+        game, quiz_source = (self.quiz.watched() if self.quiz else None) or (0, None)
+        heard = False
         for source in sources:
-            if not unsatisfied:
-                break
             name = getattr(source, "name", type(source).__name__)
+            watched = name == quiz_source and not heard
+            if not unsatisfied and not watched:
+                continue
 
             backoff = self._health.source_backoff.get(name)
             if backoff is not None and now < backoff.next_attempt:
@@ -111,7 +119,11 @@ class _SourcePoller:
                 if note_recovered is not None:
                     note_recovered()
 
-            if result is None:
+            if watched and self.quiz is not None:
+                heard = result is not None and result.media_type == "music"
+                if heard:
+                    self.quiz.observe(game, result, _strip_parenthetical)
+            if result is None or not unsatisfied:
                 continue
             hidden = result.media_type == "music" and self._get_hitster_safe()
             for i, group in enumerate(groups):
@@ -125,6 +137,9 @@ class _SourcePoller:
             results.append(result)
             unsatisfied = [g for g in unsatisfied if not _group_accepts(g, result)]
 
+        if quiz_source is not None and not heard and self.quiz is not None:
+            # Silent, unreachable or backed off: hide what was revealed.
+            self.quiz.observe(game, None, _strip_parenthetical)
         self._health.set_active_source(active_source_name)
         for group, rejection in zip(groups, rejections):
             group.rejection = rejection

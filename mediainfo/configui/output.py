@@ -52,7 +52,7 @@ from flask import Blueprint, jsonify, redirect, render_template, request, send_f
 from PIL import Image, UnidentifiedImageError
 
 import mediainfo.outputs
-from mediainfo.app_services import AppServices, OrchestratorCommands
+from mediainfo.app_services import AppServices, OrchestratorCommands, QuizCommands
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.imaging.pixoo16 import MODES, pin_path
 from mediainfo.cache import _atomic_save, CacheTier, ImageCache
@@ -67,6 +67,7 @@ from mediainfo.config import (
 )
 from mediainfo.config_backup import list_backups
 from mediainfo.imaging.led_render import LedSettings, render_led
+from mediainfo.configui.quiz import register_quiz
 from mediainfo.configui.simulation import SCENARIO, STEP_COUNT, simulate
 from mediainfo.led_screens import LedScreens
 from mediainfo.models import Artwork, NowPlaying
@@ -177,6 +178,7 @@ class ConfigUiOutput(Output):
         self._cache: Optional[ImageCache] = None
         self._led_screens: Optional[LedScreens] = None
         self._commands: Optional[OrchestratorCommands] = None
+        self._quiz: Optional[QuizCommands] = None
         # Every other live HTTP output's own top-level page, for the
         # dashboard's quick-open links - see AppServices.page_links.
         self._page_links: list = []
@@ -246,6 +248,7 @@ class ConfigUiOutput(Output):
         self._cache = services.cache
         self._led_screens = services.led_screens
         self._commands = services.commands
+        self._quiz = services.quiz
 
     def update(self, now_playing: NowPlaying, artwork: Artwork, image_path: Path) -> None:
         pass
@@ -681,6 +684,9 @@ class ConfigUiOutput(Output):
             data = request.get_json(silent=True) or {}
             enabled = bool(data.get("enabled"))
             self._hitster_safe_set(enabled)
+            if not enabled and self._quiz is not None and self._quiz.quiz.running():
+                error = "A quiz is running. End it before you turn off Hitster-safe mode."
+                return jsonify({"enabled": True, "error": error}), 409
             return jsonify({"enabled": enabled})
 
         @bp.post("/api/appletv/pair/start")
@@ -832,6 +838,9 @@ class ConfigUiOutput(Output):
 
         register_led_preview(bp, lambda: self._led_screens)
         register_display_mode(bp, lambda: self._commands)
+        register_quiz(
+            bp, url_prefix, self.config.quiz_password, lambda: self._quiz, lambda: self._cache
+        )
 
         @bp.post("/api/preview/pixoo")
         def preview_pixoo():

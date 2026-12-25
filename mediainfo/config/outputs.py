@@ -364,6 +364,9 @@ class ConfigUiConfig(_OutputFilterMixin):
     # prefix instead) dedicated to "is everything working", without write
     # access to config.yaml.
     ui: str = "form"
+    # Lets whoever knows it run the music quiz (docs/quiz.md), also from the
+    # home network. Empty: the quiz is off.
+    quiz_password: str = ""
 
 
 @pydantic.dataclasses.dataclass(config=pydantic.ConfigDict(extra="forbid"))

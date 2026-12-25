@@ -4,13 +4,20 @@ for the server and page fixtures, which skip without Playwright)."""
 import base64
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 from flask import Flask
 from PIL import Image
 
-from mediainfo.config import WebConfig
+from mediainfo import wiring
+from mediainfo.cache import ImageCache
+from mediainfo.config import Config, WebConfig
+from mediainfo.models import Artwork
+from mediainfo.orchestrator import Orchestrator
+from mediainfo.outputs.http_server import SharedHttpServer
 from mediainfo.outputs.web import WebOutput
+from tests.test_hitster_safe import Screen, Source
 
 pytest.importorskip("playwright.sync_api")
 
@@ -316,3 +323,151 @@ def test_web_page_with_text_beside_the_picture(page, tmp_path):  # noqa: F811
     assert box["y"] + box["height"] <= page.locator("#meta").bounding_box()["y"] + 1
     page.evaluate("applyState({})")
     assert not page.is_visible("#text") and page.inner_text("body").strip() == ""
+
+
+@pytest.fixture
+def quiz_app(tmp_path):
+    """The real web server and poll loop, with made-up players and a screen."""
+    colors = {"ZXONE": "red", "ZXTWO": "blue"}
+    covers = {}
+    for title, color in colors.items():
+        path = tmp_path / f"{title}.png"
+        Image.new("RGB", (480, 480), color).save(path)
+        covers[title] = [Artwork(url=path.as_uri())]
+    music, film = (
+        Source("sonos", "music", "ZXONE", covers["ZXONE"]),
+        Source("kodi", "movie", "Film"),
+    )
+    film.item.images = covers["ZXTWO"]
+    raw = {
+        "http": {"host": "127.0.0.1", "port": 0},
+        "cache": {"dir": str(tmp_path / "cache")},
+        "history": {"enabled": False},
+        "outputs": {"config": [{"enabled": True, "quiz_password": "spelledare"}]},
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(json.dumps(raw))
+    config = Config.from_dict(raw)
+    cache = ImageCache(config.cache.dir)
+    server = SharedHttpServer(config.http, config.auth)
+    outputs = wiring.instantiate_outputs(config, config_path, cache, server)
+    screen = Screen()
+    orch = Orchestrator([music, film], [], [*outputs, screen], cache, 0.05, 3600)
+    services = wiring.build_app_services(orch, config, [*outputs, screen], None, None, None, cache)
+    wiring.attach_services(outputs, services)
+    server.start()
+    orch.start(manage_sources=False)
+    try:
+        yield SimpleNamespace(
+            url=f"http://127.0.0.1:{server._server.server_port}/config",
+            music=music,
+            covers=covers,
+            screen=screen,
+            orch=orch,
+        )
+    finally:
+        orch.stop()
+        orch.join()
+        server.stop()
+        for output in outputs:
+            output.stop()
+
+
+def test_quiz_for_host_and_players(page, quiz_app, tmp_path):  # noqa: F811
+    browser = page.context.browser
+    host, players = (
+        browser.new_page(viewport={"width": 375, "height": 800}),
+        browser.new_page(viewport={"width": 1920, "height": 1080}),
+    )
+    replies = []
+    players.on("response", lambda r: "/api/quiz/display" in r.url and replies.append(r.text()))
+    try:
+        players.goto(quiz_app.url + "/quiz")
+        players.wait_for_selector("text=Waiting for the quiz")
+        host.goto(quiz_app.url + "/#dashboard/quiz", wait_until="networkidle")
+        host.fill("#quiz-password", "fel")
+        host.click("text=Continue")
+        host.wait_for_selector("text=Wrong quiz password.")
+        host.fill("#quiz-password", "spelledare")
+        host.click("text=Continue")
+        host.click("text=Start quiz")
+        host.wait_for_selector("text=Round 1")
+        assert "ON" in host.locator("#hitster-safe-btn").text_content()
+        host.fill("#quiz-year", "1984")
+        host.wait_for_timeout(2300)  # polling leaves the typed year alone
+        assert host.input_value("#quiz-year") == "1984"
+        host.click("text=Save year")
+        host.wait_for_selector("text=Saved: 1984.")
+        players.wait_for_selector("text=Listen")
+        assert not any("ZX" in r or "1984" in r for r in replies)
+
+        assert host.inner_text("#quiz-next") == "Show year"
+        host.click("#quiz-next")
+        players.wait_for_selector("text=1984")
+        host.wait_for_selector("text=Show artist")
+        host.click("#quiz-next")
+        players.wait_for_selector("text=Artist")
+        assert "ZX" not in "".join(replies) and "ZX" not in host.content() + players.content()
+        players.reload()
+        players.wait_for_selector("text=1984")
+        assert players.locator("img").count() == 0
+        for wanted in ("Show title", "Show cover"):
+            host.wait_for_selector(f"text={wanted}")
+            host.click("#quiz-next")
+        host.wait_for_selector("text=Showing everything")
+        players.wait_for_selector("img")
+        players.screenshot(path=tmp_path / "players.png")
+        host.screenshot(path=tmp_path / "host.png", full_page=True)
+        assert host.evaluate("document.documentElement.scrollWidth") <= 375
+        box = players.locator("#quiz").bounding_box()
+        assert box["y"] >= 0 and box["y"] + box["height"] <= 1080
+
+        # Another song: hidden at once, and an old click does nothing.
+        old = host.evaluate("[quizData.round_id, 0]")
+        quiz_app.music.item.title = "ZXTWO"
+        quiz_app.music.item.images = quiz_app.covers["ZXTWO"]
+        players.wait_for_selector("text=Round 2")
+        assert players.locator("img").count() == 0 and "ZX" not in players.content()
+        host.evaluate("([id, step]) => quizCommand('next', {round_id: id, step: step})", old)
+        host.wait_for_selector("text=has changed since")
+        assert host.inner_text("#quiz-next") == "Show year"
+
+        # The song changes while the cover is on its way.
+        held = []
+        players.route("**/api/quiz/cover/*", lambda route: held.append(route))
+        for wanted in ("Show year", "Show artist", "Show title", "Show cover"):
+            host.wait_for_selector(f"text={wanted}")
+            host.click("#quiz-next")
+        players.wait_for_function("document.querySelector('.title')")
+        for _ in range(50):
+            if held:
+                break
+            players.wait_for_timeout(50)
+        quiz_app.music.item.title = "ZXONE"
+        players.wait_for_selector("text=Round 3")
+        body = base64.b64decode(png("green"))
+        held[0].fulfill(body=body, content_type="image/png")
+        players.wait_for_timeout(300)
+        assert players.locator("img").count() == 0
+
+        # Lost contact clears the page, and it comes back by itself.
+        host.wait_for_selector("text=Show year")
+        host.click("#quiz-next")
+        players.wait_for_selector("text=Unknown")
+        players.route("**/api/quiz/display", lambda r: r.abort())
+        players.wait_for_selector("text=No contact")
+        assert not players.is_visible("text=Unknown")
+        players.unroute("**/api/quiz/display")
+        players.wait_for_selector("text=Unknown")
+
+        host.click("text=End quiz")
+        players.wait_for_selector("text=Waiting for the quiz")
+        host.wait_for_selector("text=Start quiz")
+        assert quiz_app.orch.get_hitster_safe()
+        assert quiz_app.screen.shown == "Film"
+        storage = "JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.title"
+        stored = host.evaluate(storage) + players.evaluate(storage)
+        assert "ZX" not in stored and "spelledare" not in stored
+    finally:
+        host.close()
+        players.close()

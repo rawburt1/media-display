@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quiz</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; color: #fff; font-family: system-ui, sans-serif; }
+    body { display: flex; align-items: center; justify-content: center; }
+    main { box-sizing: border-box; width: 100%; max-height: 100%; padding: 4vmin; text-align: center; overflow-wrap: anywhere; }
+    p { margin: 0 0 2vmin; }
+    .round { color: #9ab; font-size: clamp(16px, 3.5vmin, 40px); }
+    .wait { font-size: clamp(26px, 7vmin, 90px); }
+    .year { font-size: clamp(60px, 20vmin, 260px); font-weight: 700; line-height: 1; }
+    .artist { font-size: clamp(28px, 8vmin, 110px); }
+    .title { font-size: clamp(32px, 9vmin, 120px); font-weight: 700; }
+    img { max-width: 80vw; max-height: 40vh; border-radius: 1vmin; }
+    .has-cover .year { font-size: clamp(40px, 10vmin, 130px); }
+    .has-cover .artist { font-size: clamp(24px, 5vmin, 70px); }
+    .has-cover .title { font-size: clamp(26px, 6vmin, 80px); }
+  </style>
+</head>
+<body>
+  <main id="quiz" aria-live="polite"><p class="wait">Waiting for the quiz</p></main>
+  <script>
+    'use strict';
+    // Gets only what the host has revealed, and keeps none of it anywhere
+    // but on the page.
+    var PREFIX = {{ url_prefix|tojson }};
+    var shown = '';
+
+    function row(name, text) {
+      var p = document.createElement('p');
+      p.className = name;
+      p.textContent = text;
+      return p;
+    }
+
+    function show(d) {
+      var key = JSON.stringify(d);
+      if (key === shown) return;
+      shown = key;
+      var main = document.getElementById('quiz');
+      main.className = '';
+      if (!d.active) { main.replaceChildren(row('wait', d.offline ? 'No contact' : 'Waiting for the quiz')); return; }
+      var rows = d.round ? [row('round', 'Round ' + d.round)] : [];
+      if (!d.step) rows.push(row('wait', d.round_id ? 'Listen…' : 'Waiting for a song'));
+      ['year', 'artist', 'title'].forEach(function(name) {
+        if (name in d) rows.push(row(name, d[name]));
+      });
+      main.replaceChildren.apply(main, rows);
+      if (d.step === 4 && d.cover) showCover(d.round_id, key);
+    }
+
+    function showCover(roundId, key) {
+      var image = new Image();
+      image.alt = 'Album cover';
+      image.onload = function() {
+        // The round may be over by the time the picture arrives.
+        if (shown !== key) return;
+        var main = document.getElementById('quiz');
+        main.className = 'has-cover';
+        main.insertBefore(image, main.firstChild);
+      };
+      image.src = PREFIX + '/api/quiz/cover/' + encodeURIComponent(roundId);
+    }
+
+    function poll() {
+      var abort = new AbortController();
+      var timeout = setTimeout(function() { abort.abort(); }, 4000);
+      fetch(PREFIX + '/api/quiz/display', { cache: 'no-store', signal: abort.signal })
+        .then(function(r) { if (!r.ok) throw new Error(); return r.json(); })
+        .then(show)
+        .catch(function() { show({ active: false, offline: true }); })
+        .finally(function() { clearTimeout(timeout); setTimeout(poll, 1000); });
+    }
+    poll();
+  </script>
+</body>
+</html>

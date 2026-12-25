@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from mediainfo import registries
-from mediainfo.app_services import AppServices, OrchestratorCommands, PageLink
+from mediainfo.app_services import AppServices, OrchestratorCommands, PageLink, QuizCommands
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.cache import ImageCache
 from mediainfo.config import Config
@@ -396,6 +396,7 @@ def build_app_services(
             get_display_mode=orch.get_display_mode,
             set_display_mode=orch.set_display_mode,
         ),
+        quiz=QuizCommands(quiz=orch.quiz, sources=orch.source_names, start=orch.start_quiz),
         page_links=_collect_page_links(outputs),
         led_screens=LedScreens(
             find_led_screens(outputs, registries.instance_keys(outputs)), orch.picture_state

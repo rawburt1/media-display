@@ -23,11 +23,12 @@ setters this replaces already treated None before.
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from mediainfo.cache import ImageCache
 from mediainfo.display_modes import ModeState, ScreenKey
 from mediainfo.led_screens import LedScreens
+from mediainfo.quiz import Quiz
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.stores.media_data_store import MediaDataStore
@@ -68,6 +69,16 @@ class OrchestratorCommands:
 
 
 @dataclasses.dataclass
+class QuizCommands:
+    """The music quiz (see quiz.py), for the config UI. start() raises
+    ValueError for a source that isn't running."""
+
+    quiz: Quiz
+    sources: Callable[[], List[str]]
+    start: Callable[[Any], None]
+
+
+@dataclasses.dataclass
 class AppServices:
     # Returns the /health JSON dict - see health.make_health_provider().
     health_provider: Optional[Callable[[], dict]] = None
@@ -84,6 +95,7 @@ class AppServices:
     # Hitster-safe get/set, artwork refresh, and rotate-now - see
     # OrchestratorCommands above.
     commands: Optional[OrchestratorCommands] = None
+    quiz: Optional[QuizCommands] = None
     # What each running Pixoo shows - see led_screens.py.
     led_screens: Optional[LedScreens] = None
     # Every other live HTTP output's own top-level page, for the config

@@ -48,6 +48,7 @@ from mediainfo.playback_workers import (
     OutputWorker,
     delivery_outcome,
 )
+from mediainfo.quiz import Quiz
 from mediainfo.stores.poster_store import PosterStore
 from mediainfo.sources.base import MediaSource
 
@@ -129,6 +130,9 @@ class Orchestrator:
         # reads the sources again at once - see _on_hitster_changed().
         self._hitster_changed = threading.Event()
         self._hitster.listen(self._on_hitster_changed)
+        # The music quiz (see quiz.py). share_hitster_safe() passes it on.
+        self.quiz = Quiz(self.get_hitster_safe)
+        self._poll_now = threading.Event()
         # Shared by every orchestrator a reload creates, like _hitster. The
         # poll loop applies a change in _handle_commands().
         self._modes = DisplayModes(outputs)
@@ -173,6 +177,7 @@ class Orchestrator:
             get_hitster_safe=self.get_hitster_safe,
             backoff_initial_seconds=backoff_initial_seconds,
             backoff_max_seconds=backoff_max_seconds,
+            quiz=self.quiz,
         )
         self._artwork = _ArtworkPipeline(
             enrichers=self.enrichers,
@@ -217,6 +222,10 @@ class Orchestrator:
         return self._hitster.enabled()
 
     def set_hitster_safe(self, enabled: bool) -> None:
+        if not enabled and self.quiz.running():
+            # Any screen would give the song away. End the quiz first.
+            logger.warning("Hitster-safe mode stays enabled while a quiz is running")
+            return
         logger.info("Hitster-safe mode %s", "enabled" if enabled else "disabled")
         self._hitster.set(enabled)
 
@@ -224,6 +233,27 @@ class Orchestrator:
         """Take over the mode from the orchestrator this one replaces. Call
         before start(). Toggles sent to either one then apply to both."""
         self._hitster = previous._hitster
+        # Not the quiz's round: it starts over hidden, or ends with its source.
+        self.quiz = self._poller.quiz = previous.quiz
+        watched = self.quiz.watched()
+        if watched is not None:
+            if watched[1] in self.source_names():
+                self.quiz.start(watched[1])
+            else:
+                self.quiz.stop()
+
+    def source_names(self) -> List[str]:
+        names = [getattr(s, "name", type(s).__name__) for s in self.sources]
+        return list(dict.fromkeys(names))
+
+    def start_quiz(self, source: object) -> None:
+        """Hide music everywhere, then start listening to `source`."""
+        if not isinstance(source, str) or source not in self.source_names():
+            raise ValueError("That source isn't running")
+        self.set_hitster_safe(True)
+        self.quiz.start(source)
+        self._poll_now.set()
+        self._wake.set()
 
     def get_display_mode(self) -> Tuple[ModeState, List[dict]]:
         """The display mode in use, and the screens that can take part."""
@@ -333,7 +363,12 @@ class Orchestrator:
                 # A completion wakes the owner without polling the sources
                 # again or resetting the poll interval.
                 self._collect_deliveries()
-                if self._hitster_changed.is_set() or time.monotonic() >= next_poll:
+                if (
+                    self._hitster_changed.is_set()
+                    or self._poll_now.is_set()
+                    or time.monotonic() >= next_poll
+                ):
+                    self._poll_now.clear()
                     polling = True
                     self._tick()
                     self._flush()

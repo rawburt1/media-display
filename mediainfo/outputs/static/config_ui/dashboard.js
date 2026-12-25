@@ -120,7 +120,11 @@ function toggleHitsterSafe() {
     method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, CSRF_HEADERS),
     body: JSON.stringify({ enabled: !hitsterSafeEnabled }),
   }).then(function(r) { return r.json(); })
-    .then(function(d) { hitsterSafeEnabled = !!d.enabled; renderHitsterSafeButton(); })
+    .then(function(d) {
+      hitsterSafeEnabled = !!d.enabled;
+      renderHitsterSafeButton();
+      if (d.error) alert(d.error);
+    })
     .catch(function() {});
 }
 apiFetch('/api/hitster-safe').then(function(r) { return r.json(); })
@@ -207,6 +211,7 @@ function renderFromHash() {
 function subsectionTitle(section, param) {
   if (section === 'dashboard' && param === 'pipeline') return 'Pipeline';
   if (section === 'dashboard' && param === 'test') return 'Test mode';
+  if (section === 'dashboard' && param === 'quiz') return 'Quiz';
   if (section === 'library' && param === 'history') return 'History';
   if (section === 'displays' && param === 'clients') return 'Connected screens';
   if (section === 'displays' && param === 'mode') return 'Display mode';
@@ -236,7 +241,7 @@ window.addEventListener('beforeunload', function(e) {
 });
 
 function renderSection(name, param) {
-  if (name === 'dashboard') { if (param === 'pipeline') renderPipeline(); else if (param === 'test') renderSimulation(); else renderDashboard(); }
+  if (name === 'dashboard') { if (param === 'pipeline') renderPipeline(); else if (param === 'test') renderSimulation(); else if (param === 'quiz') renderQuiz(); else renderDashboard(); }
   else if (name === 'displays' && param === 'clients') renderClientsSection();
   else if (name === 'displays' && param === 'mode') renderDisplayMode();
   else if (CATEGORY_SECTIONS.indexOf(name) !== -1) renderCategorySection(name);
@@ -326,6 +331,7 @@ function dashboardSubnavHtml(active) {
     { href: '#dashboard', label: 'Overview', active: active === 'dashboard' },
     { href: '#dashboard/pipeline', label: 'Pipeline', active: active === 'pipeline' },
     { href: '#dashboard/test', label: 'Test mode', active: active === 'test' },
+    { href: '#dashboard/quiz', label: 'Quiz', active: active === 'quiz' },
   ]);
 }
 

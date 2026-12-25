@@ -416,6 +416,9 @@ outputs:
     # just picks the default for "/" - no need to run a second instance
     # on another port to get both.
     ui: form
+    # Lets whoever knows it run the music quiz (docs/quiz.md). Needed on
+    # the home network too. Empty (default): the quiz is off.
+    quiz_password: ""
 
   # RSS/Atom feed — "now playing" history as a machine-readable feed.
   # Subscribe with any feed reader or home-automation tool (Home Assistant,
