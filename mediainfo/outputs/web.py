@@ -47,6 +47,7 @@ from mediainfo.config import WebConfig
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs import transitions
 from mediainfo.outputs.base import Output
+from mediainfo.outputs.periodic import PeriodicThread
 from mediainfo.outputs.websocket_push import (
     CLIENTS,
     add_playback_position,
@@ -281,7 +282,15 @@ class WebOutput(Output):
 
         self._health_fn = None
         self._history = None
-        threading.Thread(target=self._rotate_clients_loop, daemon=True).start()
+        self._rotation = PeriodicThread(
+            "web-rotation", _ROTATION_CHECK_INTERVAL_SECONDS, self._rotate_and_heartbeat
+        )
+
+    def start(self) -> None:
+        self._rotation.start()
+
+    def stop(self) -> None:
+        self._rotation.stop()
 
     def set_health_provider(self, fn) -> None:
         """Register a callable that returns the health JSON dict for /health."""
@@ -465,18 +474,9 @@ class WebOutput(Output):
             self._send_to_one(conn, self._personalized_payload(conn))
         self._images_pushed_for_pool = True
 
-    def _rotate_clients_loop(self) -> None:
-        while True:
-            time.sleep(_ROTATION_CHECK_INTERVAL_SECONDS)
-            try:
-                self._rotate_clients_once()
-                self._heartbeat_once()
-            except Exception:
-                # Without this, any unexpected error here (e.g. a bad
-                # artwork URL raising somewhere unanticipated) would kill
-                # this thread silently and stop per-client rotation for
-                # this output forever, with nothing logged.
-                logger.exception("Error rotating web output clients")
+    def _rotate_and_heartbeat(self) -> None:
+        self._rotate_clients_once()
+        self._heartbeat_once()
 
     def _rotate_clients_once(self) -> None:
         now = time.monotonic()
