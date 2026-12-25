@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -103,6 +104,11 @@ class Output(ABC):
         its available images (not just the one currently shown/rotated).
         Default: do nothing.
         """
+
+    def panel_off(self, now: Optional[datetime.time] = None) -> bool:
+        """Whether a schedule keeps the panel dark at `now` (default: the
+        current time)."""
+        return False
 
     def on_schedule_tick(self) -> None:
         """Called every orchestrator poll tick, regardless of what's

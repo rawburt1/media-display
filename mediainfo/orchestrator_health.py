@@ -12,6 +12,8 @@ import dataclasses
 import time
 from typing import Dict, Optional, Tuple
 
+from mediainfo.diagnostics import DELIVERED
+
 
 @dataclasses.dataclass
 class _BackoffState:
@@ -38,6 +40,12 @@ class _HealthTracker:
         self.last_successful_tick_at: Optional[float] = None
         self.consecutive_tick_failures = 0
         self.source_polled: Dict[str, float] = {}
+        # Per output index: whether a delivery is under way, what the latest
+        # finished one showed, and when one last showed what was playing.
+        # Written by the poll thread; /health only looks single keys up.
+        self.output_pending: set = set()
+        self.output_outcome: Dict[int, Optional[str]] = {}
+        self.output_success_at: Dict[int, float] = {}
         self.source_backoff: Dict[str, _BackoffState] = {}
         # When the current (still-ongoing) failure streak for a source
         # began - same "set once, left untouched by subsequent failures,
@@ -57,6 +65,10 @@ class _HealthTracker:
 
     def record_loop_start(self, now: float) -> None:
         self.loop_started_at = now
+
+    def last_success_ago(self, index: int, now: float) -> Optional[float]:
+        at = self.output_success_at.get(index)
+        return None if at is None else round(max(now - at, 0), 1)
 
     def record_tick(self, now: float) -> None:
         self.last_tick_at = now
@@ -87,11 +99,21 @@ class _HealthTracker:
         self.source_backoff.pop(name, None)
         self.source_error_since.pop(name, None)
 
-    def record_output_success(self, index: int) -> None:
+    def record_output_started(self, index: int) -> None:
+        self.output_pending.add(index)
+
+    def record_output_success(
+        self, index: int, outcome: Optional[str] = None, now: float = 0.0
+    ) -> None:
+        self.output_pending.discard(index)
+        self.output_outcome[index] = outcome
+        if outcome == DELIVERED:
+            self.output_success_at[index] = now
         self.output_errors.pop(index, None)
         self.output_error_since.pop(index, None)
 
     def record_output_error(self, index: int, message: str, now: float) -> None:
+        self.output_pending.discard(index)
         self.output_errors[index] = (message[:300], now)
         self.output_error_since.setdefault(index, now)
 

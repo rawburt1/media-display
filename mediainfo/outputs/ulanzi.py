@@ -13,6 +13,7 @@ See https://github.com/Blueforcer/awtrix3/blob/main/docs/api.md
 
 from __future__ import annotations
 
+import datetime
 import logging
 import re
 from pathlib import Path
@@ -111,6 +112,9 @@ class UlanziOutput(Output):
             set_brightness=self._set_brightness,
             label=f"Ulanzi {config.device_ip}",
         )
+
+    def panel_off(self, now: Optional[datetime.time] = None) -> bool:
+        return self._scheduler.schedule.panel_off(now)
 
     def on_schedule_tick(self) -> None:
         self._scheduler.tick()

@@ -17,7 +17,12 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-from typing import Any
+from typing import Any, Optional
+
+# Why something was turned down.
+MEDIA_FILTERED = "media_filtered"
+SOURCE_FILTERED = "source_filtered"
+OUTSIDE_HOURS = "outside_hours"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -52,31 +57,47 @@ class ContentRules:
         )
 
     def accepts(self, now_playing: Any) -> bool:
-        """First failing rule wins; deny always beats allow (see module
-        docstring). Empty rules pass unconditionally."""
+        return self.rejection(now_playing) is None
+
+    def rejection(self, now_playing: Any) -> Optional[str]:
+        """Why `now_playing` isn't accepted, or None if it is. First failing
+        rule wins; deny always beats allow (see module docstring). Empty
+        rules pass unconditionally."""
         if now_playing.media_type in self.deny_media_types:
-            return False
+            return MEDIA_FILTERED
         if now_playing.source in self.deny_sources:
-            return False
+            return SOURCE_FILTERED
         if self.allow_media_types and now_playing.media_type not in self.allow_media_types:
-            return False
+            return MEDIA_FILTERED
         if self.allow_sources and now_playing.source not in self.allow_sources:
-            return False
-        return True
+            return SOURCE_FILTERED
+        return None
 
 
 def passes_filter(now_playing: Any, config: Any) -> bool:
     """Return True if *now_playing* passes all filters defined in *config*."""
+    return filter_reason(now_playing, config) is None
+
+
+def filter_reason(
+    now_playing: Any, config: Any, now: Optional[datetime.time] = None
+) -> Optional[str]:
+    """Why *config*'s filters turn *now_playing* down, or None if they don't."""
     if config is None:
-        return True
+        return None
+    reason = ContentRules.from_config(config).rejection(now_playing)
+    if reason is None and outside_active_hours(config, now):
+        return OUTSIDE_HOURS
+    return reason
 
-    if not ContentRules.from_config(config).accepts(now_playing):
-        return False
 
+def outside_active_hours(config: Any, now: Optional[datetime.time] = None) -> bool:
     active_hours = getattr(config, "active_hours", None)
-    if isinstance(active_hours, str) and active_hours and not _in_active_hours(active_hours):
-        return False
-    return True
+    return (
+        isinstance(active_hours, str)
+        and bool(active_hours)
+        and not _in_active_hours(active_hours, now)
+    )
 
 
 def in_time_window(window: str, now: datetime.time | None = None) -> bool:
@@ -105,11 +126,11 @@ def in_time_window(window: str, now: datetime.time | None = None) -> bool:
     return now >= start or now <= end
 
 
-def _in_active_hours(active_hours: str) -> bool:
+def _in_active_hours(active_hours: str, now: Optional[datetime.time] = None) -> bool:
     """in_time_window with active_hours' fallback: malformed values are
     treated as always-active to avoid blocking outputs."""
     try:
-        return in_time_window(active_hours)
+        return in_time_window(active_hours, now)
     except (ValueError, AttributeError):
         return True
 

@@ -107,8 +107,81 @@ function renderCategorySection(name) {
     html += '</div>';
   });
   if (!any) html += '<div class="card"><span class="field-help">Nothing here yet.</span></div>';
+  if (name === 'displays') html += screenDiagnosticsHtml(sectionItems);
+  // A refresh replaces the whole section - keep keyboard focus on the
+  // "Why is nothing showing?" row it was on.
+  var focused = document.activeElement && document.activeElement.id;
   el.innerHTML = html;
   applyCardFilters(name);
+  if (focused && focused.indexOf('screens-') === 0) {
+    var summary = document.getElementById(focused);
+    if (summary) summary.focus();
+  }
+}
+
+// ---------------------------------------------------------------------
+// Displays: "Why is nothing showing?" - one row per running screen, from
+// the diagnostics on /health's outputs[] (see mediainfo/diagnostics.py).
+// Codes only: the backend never says what a hidden song is called.
+// ---------------------------------------------------------------------
+var openScreenDiagnostics = {}; // component id -> true while expanded
+
+var SELECTION_TEXTS = {
+  no_source: ['Nothing playing', 'No source is playing anything for this screen.'],
+  source_filtered: ['Source filtered', 'The source is turned off for this screen. Check its Content filters.'],
+  media_filtered: ['Type filtered', 'This kind of media is turned off for this screen. Check its Content filters.'],
+  outside_hours: ['Outside hours', 'It is outside this screen’s active hours. Check its Content filters.'],
+  screen_off: ['Panel off', 'The panel is switched off on schedule. Check Screen Off Hours.'],
+  hidden_music: ['Music hidden', 'Music is hidden by Hitster-safe mode.'],
+};
+var DELIVERY_TEXTS = {
+  waiting_artwork: ['Waiting', 'Waiting for a picture.'],
+  no_artwork: ['No picture', 'No picture was found for what is playing.'],
+  pending: ['Sending', 'An update is on its way to the screen.'],
+  delivered: ['Showing', 'The latest update went through.'],
+};
+
+function secondsText(seconds) {
+  var s = Math.round(seconds);
+  if (s < 120) return s + (s === 1 ? ' second' : ' seconds');
+  var m = Math.round(s / 60);
+  return m < 120 ? m + ' minutes' : Math.round(m / 60) + ' hours';
+}
+
+// [badge text, badge class, explanation] for one screen.
+function screenDiagnosis(d) {
+  if (!d) return ['Unknown', 'b-unknown', 'No details are available for this screen.'];
+  if (d.delivery_state === 'retrying') {
+    return ['Retrying', 'b-error', 'The update failed.' + (d.retry_in_seconds == null ? ' It is tried again soon.'
+      : ' Next try in ' + secondsText(d.retry_in_seconds) + '.')];
+  }
+  if (d.delivery_state === 'failed') return ['Failed', 'b-error', 'The update failed. Check that the screen is on and reachable.'];
+  var chosen = SELECTION_TEXTS[d.selection_reason];
+  if (chosen) return [chosen[0], 'b-disabled', chosen[1]];
+  var sent = DELIVERY_TEXTS[d.delivery_state];
+  if (sent) return [sent[0], d.delivery_state === 'delivered' ? 'b-connected' : 'b-display', sent[1]];
+  return ['Unknown', 'b-unknown', 'No details are available for this screen.'];
+}
+
+function screenDiagnosticsRow(s) {
+  var text = screenDiagnosis(s.diagnostics);
+  var ago = s.diagnostics && s.diagnostics.last_success_ago_seconds;
+  return '<li class="screen-row"><div class="screen-row-text"><strong>' + esc(s.label || 'Screen ' + (s.instance_index + 1)) + '</strong>'
+    + '<div>' + esc(text[2]) + '</div>'
+    + (ago == null ? '' : '<div class="field-help">Last successful update ' + esc(secondsText(ago)) + ' ago.</div>')
+    + '</div><span class="badge ' + text[1] + '">' + esc(text[0]) + '</span></li>';
+}
+
+function screenDiagnosticsHtml(items) {
+  var shown = items.filter(function(c) { return c.screens && c.screens.length; });
+  if (!shown.length) return '';
+  return '<div id="screen-diagnostics"><h2 class="group-title">Why is nothing showing?</h2>'
+    + shown.map(function(c) {
+      return '<details class="card screen-details"' + (openScreenDiagnostics[c.id] ? ' open' : '')
+        + ' ontoggle="openScreenDiagnostics[\'' + esc(c.id) + '\'] = this.open">'
+        + '<summary id="screens-' + esc(c.id) + '">' + esc(c.name) + ' (' + c.screens.length + ')</summary>'
+        + '<ul class="screen-list">' + c.screens.map(screenDiagnosticsRow).join('') + '</ul></details>';
+    }).join('') + '</div>';
 }
 
 // ---------------------------------------------------------------------

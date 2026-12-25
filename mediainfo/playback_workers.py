@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from queue import SimpleQueue
 from typing import Callable, Optional
 
+from mediainfo.diagnostics import DELIVERED, IDLE, NO_ARTWORK
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _ArtworkPipeline
 from mediainfo.orchestrator_state import HitsterState
@@ -24,11 +25,17 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Action:
-    run: Callable[[], None]
+    run: Callable[[], Optional[str]]
     # Shows a song, so Hitster-safe mode must be able to stop it.
     music: bool = False
     # Leaves nothing of the previous item on the output.
     replaces: bool = True
+    # What the output shows afterwards, unless run() returns NO_ARTWORK.
+    outcome: str = DELIVERED
+
+
+def delivery_outcome(expected: str, result: object) -> str:
+    return NO_ARTWORK if result == NO_ARTWORK else expected
 
 
 @dataclass
@@ -102,6 +109,9 @@ class Delivery:
     index: int
     revision: int
     error: Optional[str]
+    # What the output shows now (see diagnostics.delivery_state); None after
+    # an error.
+    outcome: Optional[str] = None
 
 
 class OutputWorker:
@@ -178,26 +188,27 @@ class OutputWorker:
         self._hitster.showing_music.discard(self.index)
         return None
 
-    def _run_action(self, action: Action) -> None:
+    def _run_action(self, action: Action) -> str:
         showing = self._hitster.showing_music
         if not action.music:
-            action.run()
+            result = action.run()
             # A superseded action may have returned without sending anything.
             if action.replaces and self.current():
                 showing.discard(self.index)
-            return
+            return delivery_outcome(action.outcome, result)
         with self._condition:
             # Checked under the lock hide_music() takes: either the action is
             # skipped here, or hide_music() sees it running and clears after it.
             if self._hitster.enabled() or self._running != self.revision:
-                return
+                return IDLE
             self._running_music = True
             showing.add(self.index)
         try:
-            action.run()
+            result = action.run()
         finally:
             with self._condition:
                 self._running_music = False
+        return delivery_outcome(action.outcome, result)
 
     def stop(self) -> None:
         with self._condition:
@@ -230,14 +241,15 @@ class OutputWorker:
                     logger.exception("Schedule error on output %d", self.index)
             if not actions and error is None:
                 continue
+            outcome = None
             for action in actions:
                 if error is not None or not self.current():
                     break
                 try:
-                    self._run_action(action)
+                    outcome = self._run_action(action)
                 except Exception as exc:
                     logger.exception("Delivery error on output %d", self.index)
                     error = str(exc)
                     break
-            self.done.put(Delivery(self.index, self._running, error))
+            self.done.put(Delivery(self.index, self._running, error, None if error else outcome))
             self.wake.set()

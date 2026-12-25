@@ -96,6 +96,9 @@ class DisplaySchedule:
         )
         return screen_on, brightness
 
+    def panel_off(self, now: Optional[datetime.time] = None) -> bool:
+        return not self.desired(now)[0]
+
 
 class ScheduledDisplay:
     """Applies a DisplaySchedule to a device via callbacks, on change only.

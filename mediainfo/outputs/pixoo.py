@@ -338,6 +338,9 @@ class PixooOutput(Output):
         self._art_drawn = _NOT_DRAWN
         self._clock_drawn = None
 
+    def panel_off(self, now: datetime.time | None = None) -> bool:
+        return self._scheduler.schedule.panel_off(now)
+
     def on_schedule_tick(self) -> None:
         self._scheduler.tick()
         if not self._clock_showing and self._art is None:

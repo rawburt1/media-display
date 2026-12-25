@@ -83,7 +83,23 @@ appears exactly once.
 | `instance_index` | integer | 0-based index among instances of the same type (multi-instance outputs, e.g. two `ulanzi` displays). |
 | `last_error` / `last_error_ago_seconds` | string / number | Present only when `status` is `"error"`. |
 | `now_playing` | string | `"<source>: <title>"` - present only for an active, non-idle output with per-output source routing in play. |
+| `diagnostics` | object | Active outputs only: why the output shows what it shows - see below. |
 | *(plugin-specific)* | — | Fields listed in `registries.OUTPUT_DETAIL_FIELDS` for that type, plus whatever the plugin's own `health_check()` returns. |
+
+### Output diagnostics (`outputs[].diagnostics`)
+
+Codes only: nothing here names what is playing, so a song hidden by
+Hitster-safe mode can't be read from it.
+
+| Field | Type | Notes |
+|---|---|---|
+| `selection_reason` | string | `"selected"`, `"no_source"` (nothing is playing), `"source_filtered"`, `"media_filtered"`, `"outside_hours"` (`active_hours`), `"screen_off"` (`screen_off_hours`) or `"hidden_music"`. If several sources were turned down, it is about the one with the highest priority. |
+| `delivery_state` | string \| null | `"idle"`, `"waiting_artwork"` (still looking for a picture), `"no_artwork"`, `"pending"` (being sent), `"delivered"`, `"retrying"` or `"failed"` (no retry is scheduled). `null` when not known. |
+| `retry_in_seconds` | number \| null | Time until this output's own next attempt; `null` if none is scheduled. |
+| `last_success_ago_seconds` | number \| null | When something playing was last shown. Clearing the screen, idle wallpapers and failed picture downloads don't count. |
+
+`"delivered"` means that the output accepted the update. A device that
+fetches its picture afterwards, such as an ESP panel, may still be offline.
 
 ## Enricher entries (`enrichers[]`)
 

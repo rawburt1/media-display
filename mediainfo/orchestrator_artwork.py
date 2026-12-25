@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.cache import CacheTier, ImageCache
+from mediainfo.diagnostics import NO_ARTWORK
 from mediainfo.enrichers.base import ArtworkEnricher
 from mediainfo.enrichers.text_base import TextEnricher
 from mediainfo.stores.history import PlaybackHistory
@@ -301,12 +302,13 @@ class _ArtworkPipeline:
 
     def _deliver(
         self, index: int, output: Output, item: NowPlaying, order: list[int], position: int
-    ) -> None:
+    ) -> Optional[str]:
+        """Returns NO_ARTWORK if there was nothing to show, else None."""
         images = item.images
         tier: CacheTier = "music" if item.media_type == "music" else "default"
         for attempt in range(len(order)):
             if not self.is_current(index):
-                return
+                return None
             artwork = images[order[(position + attempt) % len(order)]]
             if (
                 output.music_album_art_only
@@ -326,7 +328,7 @@ class _ArtworkPipeline:
                 continue
             if self.is_current(index):
                 output.update(item, artwork, path)
-            return
+            return None
         logger.warning(
             "No fetchable artwork for %s (%d candidate(s) all failed) - clearing output to idle",
             item.title,
@@ -334,3 +336,4 @@ class _ArtworkPipeline:
         )
         if self.is_current(index):
             output.on_idle()
+        return NO_ARTWORK

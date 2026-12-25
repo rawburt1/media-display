@@ -26,6 +26,7 @@ from mediainfo.alerting import AlertManager
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.cache import ImageCache
 from mediainfo.config import AlertConfig
+from mediainfo.diagnostics import DELIVERED, HIDDEN_MUSIC, IDLE, delivery_state, selection_reason
 from mediainfo.enrichers.base import ArtworkEnricher
 from mediainfo.enrichers.text_base import TextEnricher
 from mediainfo.stores.history import PlaybackHistory
@@ -38,7 +39,13 @@ from mediainfo.orchestrator_polling import _SourcePoller
 from mediainfo.orchestrator_routing import _RoutingEngine
 from mediainfo.orchestrator_state import HitsterState, _RouteGroup, _strip_parenthetical
 from mediainfo.outputs.base import Output
-from mediainfo.playback_workers import Action, Delivery, EnrichmentJobs, OutputWorker
+from mediainfo.playback_workers import (
+    Action,
+    Delivery,
+    EnrichmentJobs,
+    OutputWorker,
+    delivery_outcome,
+)
 from mediainfo.stores.poster_store import PosterStore
 from mediainfo.sources.base import MediaSource
 
@@ -331,14 +338,16 @@ class Orchestrator:
                 self._wake.wait(max(0, next_poll - time.monotonic()))
 
     def _flush(self) -> None:
-        for worker in self._workers.values():
+        for index, worker in self._workers.items():
+            if worker.staged:
+                self._health.record_output_started(index)
             worker.flush()
 
     def _collect_deliveries(self) -> None:
         while not self._delivered.empty():
             result = self._delivered.get()
             if self._workers[result.index].revision == result.revision:
-                self._record_delivery(result.index, result.error)
+                self._record_delivery(result.index, result.error, result.outcome)
 
     def _publish_ready(self) -> None:
         if self._jobs is None or self._stop_event.is_set():
@@ -427,6 +436,9 @@ class Orchestrator:
         results = self._poll_sources()
         if self.get_hitster_safe():
             # The mode may have been switched on while a slow source was read.
+            for group in self._groups:
+                if any(r.media_type == "music" and group.signature.accepts(r) for r in results):
+                    group.rejection = group.rejection or HIDDEN_MUSIC
             results = [r for r in results if r.media_type != "music"]
         if self._jobs is not None:
             results = copy.deepcopy(results)
@@ -575,31 +587,37 @@ class Orchestrator:
         pending = self._retries.get(index)
         if pending is not None and time.monotonic() < pending.next_attempt:
             return
+        output = self.outputs[index]
+        items = [a for a in args if isinstance(a, NowPlaying)]
+        shows_idle = func == output.on_idle or any(a.source == "idle" for a in items)
+        outcome = IDLE if shows_idle else DELIVERED
         if index in self._workers:
             self._retries.pop(index, None)
-            output = self.outputs[index]
             self._workers[index].staged.append(
                 Action(
                     partial(func, *args),
-                    music=any(isinstance(a, NowPlaying) and a.media_type == "music" for a in args),
+                    music=any(a.media_type == "music" for a in items),
                     # Metadata alone leaves the old picture on an image output.
                     replaces=func != output.on_new_item or not output.handles_images,
+                    outcome=outcome,
                 )
             )
             return
         try:
-            func(*args)
+            result = func(*args)
         except Exception as exc:
             logger.exception("Output error in %s", func)
             self._record_delivery(index, str(exc))
         else:
-            self._record_delivery(index, None)
+            self._record_delivery(index, None, delivery_outcome(outcome, result))
 
-    def _record_delivery(self, index: int, error: Optional[str]) -> None:
+    def _record_delivery(
+        self, index: int, error: Optional[str], outcome: Optional[str] = None
+    ) -> None:
         if error is None:
             self._retries.pop(index, None)
             self._retry_delay.pop(index, None)
-            self._health.record_output_success(index)
+            self._health.record_output_success(index, outcome, time.monotonic())
             return
         now = time.monotonic()
         self._health.record_output_error(index, error, now)
@@ -661,6 +679,45 @@ class Orchestrator:
             for group, item in zip(self._groups, current)
             for index in group.output_indices
         }
+        data["output_diagnostics"] = {
+            index: self._diagnose_output(index, group, item, hidden, now)
+            for group, item in zip(self._groups, current)
+            for index in group.output_indices
+        }
         data["idle_wallpapers_loaded"] = len(self._idle.images)
         data["hitster_safe"] = hidden
         return data
+
+    def _diagnose_output(
+        self, index: int, group: _RouteGroup, item: Optional[NowPlaying], hidden: bool, now: float
+    ) -> dict:
+        """`item` is None for a hidden song, so nothing here can name it."""
+        output = self.outputs[index]
+        rejection = group.rejection
+        if hidden and item is None and group.current is not None:
+            rejection = HIDDEN_MUSIC  # switched on since the latest poll
+        elif rejection == HIDDEN_MUSIC and not hidden:
+            rejection = None
+        reason = selection_reason(output, item, rejection)
+        retry = self._retries.get(index)
+        jobs = self._jobs.jobs if self._jobs is not None else {}
+        shows_pictures = bool(
+            getattr(output, "handles_images", True)
+            and getattr(output, "receives_playing_images", True)
+        )
+        return {
+            "selection_reason": reason,
+            "delivery_state": delivery_state(
+                reason,
+                failed=index in self._health.output_errors,
+                retry_scheduled=retry is not None,
+                pending=index in self._health.output_pending,
+                lacks_picture=shows_pictures and item is not None and not item.images,
+                enriching=item is not None and item.identity in jobs,
+                outcome=self._health.output_outcome.get(index),
+            ),
+            "retry_in_seconds": (
+                None if retry is None else round(max(retry.next_attempt - now, 0), 1)
+            ),
+            "last_success_ago_seconds": self._health.last_success_ago(index, now),
+        }

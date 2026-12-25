@@ -14,6 +14,7 @@ import logging
 import time
 from typing import Callable, List, Optional
 
+from mediainfo.diagnostics import HIDDEN_MUSIC
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_health import _BackoffState, _HealthTracker
 from mediainfo.orchestrator_state import _RouteGroup
@@ -74,6 +75,7 @@ class _SourcePoller:
         results: List[NowPlaying] = []
         active_source_name: Optional[str] = None
         unsatisfied = list(groups)
+        rejections: List[Optional[str]] = [None] * len(groups)
         for source in sources:
             if not unsatisfied:
                 break
@@ -111,7 +113,12 @@ class _SourcePoller:
 
             if result is None:
                 continue
-            if result.media_type == "music" and self._get_hitster_safe():
+            hidden = result.media_type == "music" and self._get_hitster_safe()
+            for i, group in enumerate(groups):
+                if rejections[i] is None and any(g is group for g in unsatisfied):
+                    accepted = HIDDEN_MUSIC if hidden else None
+                    rejections[i] = group.signature.rejection(result) or accepted
+            if hidden:
                 continue
             if active_source_name is None:
                 active_source_name = name
@@ -119,6 +126,8 @@ class _SourcePoller:
             unsatisfied = [g for g in unsatisfied if not _group_accepts(g, result)]
 
         self._health.set_active_source(active_source_name)
+        for group, rejection in zip(groups, rejections):
+            group.rejection = rejection
         return results
 
     @staticmethod

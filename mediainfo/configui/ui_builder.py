@@ -182,6 +182,24 @@ def _health_index(entries: Optional[List[dict]], key: str) -> Dict[str, dict]:
     return index
 
 
+def _screens_by_type(entries: Optional[List[dict]]) -> Dict[str, List[dict]]:
+    """Every running instance of each output type, in instance order."""
+    screens: Dict[str, List[dict]] = {}
+    for entry in entries or []:
+        if entry.get("status") in ("disabled", "not_configured"):
+            continue
+        screens.setdefault(entry.get("type", ""), []).append(
+            {
+                "instance_index": entry.get("instance_index", 0),
+                "label": entry.get("label") or "",
+                "diagnostics": entry.get("diagnostics"),
+            }
+        )
+    for found in screens.values():
+        found.sort(key=lambda s: s["instance_index"])
+    return screens
+
+
 def _local_map(flat: Dict[str, Any], prefix: str) -> Dict[str, Any]:
     """Strip `prefix` off every matching key in a ConfigStore-style flat
     dotted map, e.g. {"sources.kodi.host": "x"} + "sources.kodi." ->
@@ -355,6 +373,7 @@ def _output_components(
     output_secrets_set: Dict[str, bool],
     health_by_type: Dict[str, dict],
     restart_required_outputs: FrozenSet[str] = frozenset(),
+    screens_by_type: Optional[Dict[str, List[dict]]] = None,
 ) -> List[UiComponent]:
     # [Foreman: 001] restart_required_outputs is the set of output
     # type_names (OUTPUT_CONFIG_TYPES keys) whose outputs.* config has
@@ -412,6 +431,7 @@ def _output_components(
                 warnings=_warnings_for(enabled, missing, health_entry),
                 actions=_default_actions(True, "/api/test/output"),
                 common=type_name in _COMMON_OUTPUT_TYPES,  # [Foreman: 006]
+                screens=(screens_by_type or {}).get(type_name, []),
             )
         )
     return components
@@ -652,6 +672,7 @@ def build_components(
         output_secrets_set,
         outputs_health,
         restart_required_outputs=restart_required_outputs or frozenset(),
+        screens_by_type=_screens_by_type(health.get("outputs")),
     )
     components += _theme_components(schema.get("themes", {}), output_instances)
     components.append(_auto_rotate_component(schema.get("auto_rotate", []), output_instances))

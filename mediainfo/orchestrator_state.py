@@ -129,6 +129,10 @@ class _RouteGroup:
     # something was showing; None means either nothing is playing or the
     # source just resumed. See nothing_playing_grace_seconds.
     nothing_playing_since: Optional[float] = None
+    # Why the highest-priority source that was read in the latest poll isn't
+    # shown here, if it isn't - a code from diagnostics/output_filter, never
+    # anything about the item itself.
+    rejection: Optional[str] = None
 
 
 class _Transition(enum.Enum):

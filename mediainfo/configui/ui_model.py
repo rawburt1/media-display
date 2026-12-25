@@ -89,6 +89,10 @@ class UiComponent:
     filter_fields: List[UiField] = dataclasses.field(default_factory=list)
     warnings: List[str] = dataclasses.field(default_factory=list)
     actions: List[UiAction] = dataclasses.field(default_factory=list)
+    # Outputs only: one entry per running screen of this type, saying what it
+    # shows or why it shows nothing - {"instance_index", "label",
+    # "diagnostics"}, the last as in /health's outputs[] or None if unknown.
+    screens: List[dict] = dataclasses.field(default_factory=list)
     # What the device is doing right now (Fas 10) - independent of
     # `status`/`health` above, which are about whether the integration is
     # actually broken. Only populated for component_type "source" (real

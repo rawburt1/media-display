@@ -203,6 +203,9 @@ def make_health_provider(orch: Orchestrator, config: Config, outputs: list):
                 # source routing, different outputs can show different
                 # sources at once.
                 entry["now_playing"] = f"{binding['source']}: {binding['title']}"
+            diagnostics = data.get("output_diagnostics", {}).get(i)
+            if diagnostics:
+                entry["diagnostics"] = diagnostics
             cfg = getattr(output, "config", None)
             if cfg:
                 for field in registries.OUTPUT_DETAIL_FIELDS.get(type_name, []):

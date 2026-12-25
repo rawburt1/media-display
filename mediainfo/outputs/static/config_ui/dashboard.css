@@ -357,3 +357,13 @@ body.nav-open #sidebar {
 .pixoo-profiles.led img {
   mask: radial-gradient(circle closest-side, #000 84%, transparent 98%) 0 0 / 6.25% 6.25%;
 }
+
+/* Displays: "Why is nothing showing?" */
+#screen-diagnostics { margin-top: 24px; }
+.screen-details { margin-bottom: 10px; }
+.screen-details summary { cursor: pointer; font-weight: 600; }
+.screen-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.screen-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.screen-row + .screen-row { border-top: 1px solid var(--border); }
+.screen-row-text { min-width: 0; overflow-wrap: anywhere; }
+.screen-row .badge { flex-shrink: 0; }

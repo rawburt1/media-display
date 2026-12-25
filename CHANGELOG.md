@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- The config UI's Displays page has a "Why is nothing showing?" list that
+  explains each screen's state: filtered, outside its hours, waiting for a
+  picture, failed and when it is tried again. The same details are in
+  `/health` as `outputs[].diagnostics`.
+
 ### Fixed
 - Home Assistant's "next image" and "refresh artwork" buttons act right away
   instead of at the next poll.
