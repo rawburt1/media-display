@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- Display modes (Displays > Display mode): let chosen Pixoo, ESP32 and web
+  displays complement each other while music or a film plays - cover or poster,
+  a symbol with a progress bar, text with the time left, and lyrics or a
+  description. Temporary: nothing is saved, and a restart goes back to normal.
+  See docs/display-modes.md.
 - The config UI has a test mode (Dashboard > Test mode) that steps through five
   made-up situations on simulated screens. It works without any screens set up
   and doesn't touch the real ones.

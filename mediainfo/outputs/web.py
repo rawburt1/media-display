@@ -44,6 +44,7 @@ from markupsafe import Markup
 from mediainfo.app_services import AppServices
 from mediainfo.cache import CacheTier, ImageCache
 from mediainfo.config import WebConfig
+from mediainfo.display_modes import PAGE
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs import transitions
 from mediainfo.outputs.base import Output
@@ -216,6 +217,28 @@ def _send_ordklocka_file(name: str, mimetype: str):
     return send_file(path, mimetype=mimetype)
 
 
+def _images_for(now_playing: NowPlaying, role: Optional[str]) -> List[Artwork]:
+    """The pictures to rotate through. In a display mode: artist photos for
+    music and backdrops for films if there are any, else covers or posters."""
+    images = now_playing.images
+    if role is None:
+        return images
+    if now_playing.media_type == "music":
+        preferred = [img for img in images if img.is_artist_photo]
+    else:
+        preferred = [img for img in images if img.is_backdrop]
+    return preferred or [img for img in images if not img.is_wordcloud]
+
+
+def _add_text(payload: dict, now_playing: NowPlaying, role: Optional[str]) -> None:
+    """In a display mode: lyrics, or a film's description, if known."""
+    if role is None:
+        return
+    text = now_playing.lyrics if now_playing.media_type == "music" else now_playing.summary
+    if text.strip():
+        payload["text"] = text.strip()
+
+
 def _clock_summary(label: str) -> Callable[[dict], Dict[str, str]]:
     """What a standalone clock page shows, for /clients."""
     return lambda payload: {"mode": "clock", "text": label}
@@ -233,6 +256,7 @@ class WebOutput(Output):
     # Mounts at "/" on the shared HTTP server, not "/web" - see
     # Output.root_mounted and wiring.py.
     root_mounted = True
+    mode_role = PAGE
 
     def __init__(
         self,
@@ -249,6 +273,8 @@ class WebOutput(Output):
         self._transitions_js = Markup(transitions.transitions_js(config.transition_exclude))
         self._lock = threading.Lock()
         self._now_playing: Optional[NowPlaying] = None
+        # The role _now_playing is shown in (see Output.role).
+        self._shown_role: Optional[str] = None
         # Set at construction so idle wallpapers can resolve images even
         # before the first on_new_item() call ever arrives (e.g. nothing
         # has played yet at startup) - on_new_item() keeps this fresh
@@ -311,7 +337,7 @@ class WebOutput(Output):
 
     def update(self, now_playing: NowPlaying, artwork: Artwork, image_path: Path) -> None:
         with self._lock:
-            self._now_playing = now_playing
+            self._now_playing, self._shown_role = now_playing, self.role
             self._artwork = artwork
             self._image_path = image_path
             if image_path is not None:
@@ -326,7 +352,10 @@ class WebOutput(Output):
     def on_new_item(self, now_playing: NowPlaying, cache: ImageCache) -> None:
         # Push title/subtitle immediately; the image URL follows in update().
         with self._lock:
-            self._now_playing = now_playing
+            # The push below has no picture, so every client needs one again,
+            # also when only the text or the display mode changed.
+            self._images_pushed_for_pool = False
+            self._now_playing, self._shown_role = now_playing, self.role
             self._cache = cache
             self._artwork = None
             self._image_path = None
@@ -336,21 +365,22 @@ class WebOutput(Output):
 
     def on_idle(self) -> None:
         with self._lock:
-            self._now_playing = None
+            self._now_playing = self._shown_role = None
             self._artwork = None
             self._image_path = None
             version = self._push_order.advance()
         self._maybe_reset_pool(None)
         self._push_version(version)
 
-    def _get_payload(self) -> dict:
+    def _get_payload(self, text: bool = False) -> dict:
         """The single "global pick" representation - used for the legacy
         /api/now-playing and as the /image/current fallback. Each
         WebSocket client's actual displayed image is decided independently
-        by _personalized_payload(), not this.
+        by _personalized_payload(), not this. `text` adds lyrics and the
+        like, for the page itself only.
         """
         with self._lock:
-            now_playing = self._now_playing
+            now_playing, role = self._now_playing, self._shown_role
             artwork = self._artwork
             image_path = self._image_path
 
@@ -365,6 +395,8 @@ class WebOutput(Output):
             "art_label": artwork.label if artwork else "",
         }
         add_playback_position(payload, now_playing)
+        if text:
+            _add_text(payload, now_playing, role)
         if image_path is not None:
             payload["image"] = f"/image/current?v={image_path.stem}"
         return payload
@@ -379,7 +411,9 @@ class WebOutput(Output):
         the same pool, e.g. the orchestrator's own periodic `update()`
         calls for its own single pick within an unchanged item.
         """
-        new_urls = tuple(img.url for img in (now_playing.images if now_playing else []))
+        new_urls = tuple(
+            img.url for img in (_images_for(now_playing, self._shown_role) if now_playing else [])
+        )
         with self._clients_lock:
             if new_urls == self._pool_urls:
                 return False
@@ -424,7 +458,7 @@ class WebOutput(Output):
         rotation, up to rotation_interval_seconds later.
         """
         with self._lock:
-            now_playing = self._now_playing
+            now_playing, role = self._now_playing, self._shown_role
             cache = self._cache
         if now_playing is None:
             return {}
@@ -439,7 +473,8 @@ class WebOutput(Output):
             "subtitle": now_playing.subtitle,
         }
         add_playback_position(payload, now_playing)
-        images = now_playing.images
+        _add_text(payload, now_playing, role)
+        images = _images_for(now_playing, role)
         if state is not None and images:
             tier: CacheTier
             if now_playing.source == "idle":
@@ -528,7 +563,7 @@ class WebOutput(Output):
 
     def _push_version(self, version: int) -> None:
         """Push the current state, unless it has changed since `version`."""
-        payload = self._get_payload()
+        payload = self._get_payload(text=True)
         self._push_order.send_if_current(version, lambda: self._push(payload))
 
     def _send_to_one(self, conn: Any, payload: dict) -> None:

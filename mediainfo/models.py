@@ -33,6 +33,12 @@ class Artwork:
     # WebOutput opts in.
     is_wordcloud: bool = False
 
+    @property
+    def is_backdrop(self) -> bool:
+        """A wide background picture of a film or series. Every source and
+        enricher that adds one labels it "Fanart (<where from>)"."""
+        return self.label.startswith("Fanart (")
+
 
 @dataclass
 class NowPlaying:

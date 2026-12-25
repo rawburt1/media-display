@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Hashable, List, Optional, Tuple
 
 from flask import Blueprint
 from flask_sock import Sock
@@ -63,6 +63,13 @@ class Output(ABC):
     prefer_source_cover: bool = False
     refresh_metadata: bool = False
 
+    # What this output does as part of a display mode - see display_modes.py.
+    # None: it can't be part of one.
+    mode_role: Optional[str] = None
+    # mode_role while a mode applies to the item being shown, else None. Set
+    # by the orchestrator right before each call that shows an item.
+    role: Optional[str] = None
+
     # Set to True (e.g. on WebOutput) to include lyrics word-cloud images
     # (Artwork.is_wordcloud) in this output's rotation - False (the
     # default) skips them everywhere else, since a dense text overlay
@@ -95,6 +102,15 @@ class Output(ABC):
     @abstractmethod
     def update(self, now_playing: NowPlaying, artwork: Artwork, image_path: Path) -> None:
         """Show new artwork."""
+
+    def frame_key(self, now_playing: NowPlaying) -> Hashable:
+        """For outputs whose mode_role is drawn from the item itself: what
+        show_item()'s picture depends on. It is only called again when this
+        changes."""
+        return None
+
+    def show_item(self, now_playing: NowPlaying) -> None:
+        """Show the item as its role says, without any artwork."""
 
     def on_idle(self) -> None:
         """Called once when nothing is playing. Default: do nothing."""

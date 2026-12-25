@@ -206,6 +206,7 @@ function displaysSubnavHtml(active) {
   return subnavChips([
     { href: '#displays', label: 'Settings', active: active === 'settings' },
     { href: '#displays/clients', label: 'Connected screens', active: active === 'clients' },
+    { href: '#displays/mode', label: 'Display mode', active: active === 'mode' },
   ]);
 }
 

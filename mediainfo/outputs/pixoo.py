@@ -27,7 +27,8 @@ from PIL import Image
 from mediainfo.cache import ImageCache
 from mediainfo.config import Pixoo16Config, PixooConfig
 from mediainfo.display_schedule import DisplaySchedule, ScheduledDisplay
-from mediainfo.imaging import small_font, word_clock
+from mediainfo.display_modes import COVER, SYMBOL
+from mediainfo.imaging import led_symbols, small_font, word_clock
 from mediainfo.imaging.colors import dominant_colors
 from mediainfo.imaging.led_render import LedSettings, render_led
 from mediainfo.led_screens import PictureHolder, ShownPicture
@@ -280,6 +281,7 @@ class PixooOutput(Output):
         self._clock_drawn: Hashable = None
         # For the config UI's preview of what is showing now.
         self.shown = PictureHolder()
+        self.mode_role = SYMBOL if config.size == 16 else COVER
         self._clock_failing = False
         # The playing item's frame: a callable giving (stamp, image), where
         # the stamp changes when the frame should be redrawn (the minute,
@@ -433,12 +435,15 @@ class PixooOutput(Output):
             None if now_playing.source == "idle" else ShownPicture(now_playing.identity, image_path)
         )
         mode = self._display_modes.get(now_playing.media_type, "artwork")
-        if now_playing.source != "idle" and mode == "clock" and not self._clock_only:
+        layout, clock_only = self._music_layout, self._clock_only
+        if self.role == COVER:
+            mode, layout, clock_only = "artwork", "full", False
+        if now_playing.source != "idle" and mode == "clock" and not clock_only:
             # Only the word clock for this kind of media.
             self._art = self._art_item = None
             self._show_clock()
             return
-        if now_playing.source == "idle" or self._clock_only:
+        if now_playing.source == "idle" or clock_only:
             self._art = self._art_item = None
             if self._clock_enabled:
                 # Idle wallpaper - the word clock is shown instead.
@@ -450,7 +455,7 @@ class PixooOutput(Output):
             self._clock_drawn = None
             return
         art: Callable[[], Frame]
-        if self._music_layout == "split" and now_playing.media_type == "music":
+        if layout == "split" and now_playing.media_type == "music":
 
             def art() -> Frame:
                 now = self._now()
@@ -458,19 +463,19 @@ class PixooOutput(Output):
                 image, texts = self._split_music_frame(now_playing, image_path, at)
                 return at, image, texts
 
-        elif self._music_layout == "slides" and now_playing.media_type == "music":
+        elif layout == "slides" and now_playing.media_type == "music":
             slides = self._slides_music_frames(now_playing, image_path)
 
             def art() -> Frame:
                 return None, slides, []
 
-        elif self._music_layout == "caption" and now_playing.media_type == "music":
+        elif layout == "caption" and now_playing.media_type == "music":
             caption = self._caption_music_frame(now_playing, image_path)
 
             def art() -> Frame:
                 return None, caption, []
 
-        elif self._music_layout == "banner" and now_playing.media_type == "music":
+        elif layout == "banner" and now_playing.media_type == "music":
             banner, banner_texts = self._banner_music_frame(now_playing, image_path)
 
             def art() -> Frame:
@@ -496,6 +501,18 @@ class PixooOutput(Output):
             # restarting the artwork half. During the clock half it's just
             # stored and shown when the artwork half comes round.
             self._show_art(force=True)
+
+    def frame_key(self, now_playing: NowPlaying) -> Hashable:
+        return led_symbols.frame_key(now_playing)
+
+    def show_item(self, now_playing: NowPlaying) -> None:
+        key = led_symbols.frame_key(now_playing)
+        image = led_symbols.render(*key)
+        self.shown.set(None)
+        # No item: its artwork counts as new when the mode ends.
+        self._art, self._art_item = lambda: (key, image, []), None
+        self._art_alternates = False
+        self._show_art(force=True)
 
     def stop(self) -> None:
         self.shown.set(None)

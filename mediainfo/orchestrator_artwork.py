@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.cache import CacheTier, ImageCache
 from mediainfo.diagnostics import NO_ARTWORK
+from mediainfo.display_modes import WITHOUT_PICTURE
 from mediainfo.enrichers.base import ArtworkEnricher
 from mediainfo.enrichers.text_base import TextEnricher
 from mediainfo.stores.history import PlaybackHistory
@@ -329,6 +330,8 @@ class _ArtworkPipeline:
             if self.is_current(index):
                 output.update(item, artwork, path)
             return None
+        if getattr(output, "role", None) in WITHOUT_PICTURE:
+            return None  # It shows the item's text all the same.
         logger.warning(
             "No fetchable artwork for %s (%d candidate(s) all failed) - clearing output to idle",
             item.title,

@@ -391,6 +391,7 @@ def _start_and_wire(
                     start()
             if previous:
                 target.share_hitster_safe(previous.orch)
+                target.share_display_mode(previous.orch)
             attach_services(outputs, bindings)
             target.start(manage_sources=False)
         except Exception:

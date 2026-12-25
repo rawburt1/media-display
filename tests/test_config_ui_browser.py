@@ -6,7 +6,11 @@ import io
 import json
 
 import pytest
+from flask import Flask
 from PIL import Image
+
+from mediainfo.config import WebConfig
+from mediainfo.outputs.web import WebOutput
 
 pytest.importorskip("playwright.sync_api")
 
@@ -224,3 +228,91 @@ def test_test_mode(page, tmp_path):  # noqa: F811
     page.wait_for_function("simTimer === null && simAbort === null && !simPlaying")
     page.wait_for_selector("#sim-body", state="detached", timeout=3000)
     assert [e for e in page.console_errors if "ERR_FAILED" not in e] == []
+
+
+def test_display_mode_page(page, tmp_path):  # noqa: F811
+    state = {"mode": "normal", "version": 7, "reason": "", "chosen": [], "conflict": False}
+    posted = []
+
+    def answer():
+        screens = [
+            {"type": "pixoo16", "instance_index": 0, "name": "<b>Hall</b>"},
+            {"type": "esp_display", "instance_index": 0, "name": "ESP32 display 1"},
+        ]
+        for s in screens:
+            s["chosen"] = s["type"] in state["chosen"]
+        return {k: state[k] for k in ("mode", "version", "reason")} | {"screens": screens}
+
+    def handle(route):
+        if route.request.method == "GET":
+            route.fulfill(json={"ok": True, **answer()})
+            return
+        body = route.request.post_data_json
+        posted.append(body)
+        if state["conflict"]:
+            state.update(conflict=False, mode="film", version=9, chosen=["esp_display"])
+            route.fulfill(status=409, json={"ok": False, "error": "Changed elsewhere.", **answer()})
+            return
+        members = [m["type"] for m in body["members"]] if body["mode"] != "normal" else []
+        state.update(mode=body["mode"], version=body["version"] + 1, chosen=members)
+        route.fulfill(json={"ok": True, **answer()})
+
+    page.route("**/api/display-mode", handle)
+    open_ui(page, "displays/mode")
+    boxes = page.locator("#mode-panel input")
+    boxes.first.check()
+    page.evaluate("fetchDisplayMode()")  # polling leaves the ticks alone
+    page.evaluate("fetchDashboard()")
+    page.wait_for_timeout(200)
+    assert boxes.first.is_checked() and not boxes.nth(1).is_checked()
+    page.click("#mode-panel button:has-text('Music')")
+    page.wait_for_selector("#mode-panel button[aria-pressed=true]:has-text('Music')")
+    assert posted[0] == {
+        "version": 7,
+        "mode": "music",
+        "members": [{"type": "pixoo16", "instance_index": 0}],
+    }
+    assert page.inner_text(".mode-screen >> nth=0").startswith("<b>Hall</b>")
+    page.screenshot(path=tmp_path / "mode.png")
+
+    state["conflict"] = True
+    page.click("#mode-panel button:has-text('Normal')")
+    page.wait_for_selector("text=Changed elsewhere.")
+    assert page.is_visible("#mode-panel button[aria-pressed=true]:has-text('Film')")
+    assert boxes.nth(1).is_checked() and not boxes.first.is_checked()
+    page.click("#mode-panel button:has-text('Normal')")
+    page.wait_for_selector("#mode-panel button[aria-pressed=true]:has-text('Normal')")
+    assert [e for e in page.console_errors if "409" not in e] == []
+    page.evaluate("location.hash = 'media'")
+    page.evaluate("clearInterval(modeTimer)")
+
+
+def test_web_page_with_text_beside_the_picture(page, tmp_path):  # noqa: F811
+    app = Flask("mediainfo.outputs.web")
+    out = WebOutput(WebConfig())
+    app.register_blueprint(out.build_http_blueprint(""))
+    html = app.test_client().get("/").get_data(as_text=True)
+    page.route("http://display.test/", lambda r: r.fulfill(body=html, content_type="text/html"))
+    image = "data:image/png;base64," + png("red")
+    page.goto("http://display.test/")
+
+    def show(**extra):
+        data = {"source": "x", "title": "<i>T</i>", "image": image, **extra}
+        page.evaluate("data => applyState(data)", data)
+
+    show()
+    page.wait_for_selector("#art-container img.visible")
+    assert not page.is_visible("#text")
+    assert page.locator("#art-container").bounding_box()["width"] == page.viewport_size["width"]
+    show(text="<b>One</b>\nTwo")
+    assert page.inner_text("#text") == "<b>One</b>\nTwo" and page.inner_text("#title") == "<i>T</i>"
+    page.wait_for_timeout(1200)  # the picture fades in
+    page.screenshot(path=tmp_path / "text.png")
+    small = page.evaluate("document.getElementById('text').style.fontSize")
+    show(text="A long line of words. " * 400)
+    assert page.evaluate("document.getElementById('text').style.fontSize") != small
+    art, box = (page.locator(q).bounding_box() for q in ("#art-container", "#text"))
+    assert art["x"] + art["width"] <= box["x"] + 1
+    assert box["y"] + box["height"] <= page.locator("#meta").bounding_box()["y"] + 1
+    page.evaluate("applyState({})")
+    assert not page.is_visible("#text") and page.inner_text("body").strip() == ""

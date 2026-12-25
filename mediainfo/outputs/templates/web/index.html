@@ -27,6 +27,17 @@
                   display: none; background: #000; z-index: 10; }
     #idle-clock.visible { display: block; }
     #progress-fill { width: 0%; height: 100%; background: #fff; border-radius: 2px; }
+    /* Display mode with lyrics or a description beside the picture */
+    #text { display: none; }
+    body.with-text #text { display: block; position: absolute; top: 0; right: 0; width: 45vw; height: 90vh;
+                           box-sizing: border-box; padding: 4vh 3vw; overflow-y: auto; white-space: pre-line;
+                           overflow-wrap: anywhere; line-height: 1.4; }
+    body.with-text { width: 100vw; }
+    body.with-text #art-container { width: 55vw; align-self: flex-start; }
+    @media (max-aspect-ratio: 1/1) {
+      body.with-text #art-container { width: 100vw; height: 45vh; }
+      body.with-text #text { position: static; width: 100vw; height: 45vh; }
+    }
   </style>
 </head>
 <body>
@@ -34,6 +45,7 @@
     <img id="art-a" alt="">
     <img id="art-b" alt="">
   </div>
+  <div id="text"></div>
   <iframe id="idle-clock" title="Ordklocka" allow="fullscreen"></iframe>
   <div id="meta">
     <div id="title"></div>
@@ -113,7 +125,19 @@
       subtitle.textContent = data.subtitle || "";
       artLabel.textContent = data.art_label || "";
       setProgress(data);
+      showText(data.text || "");
     }
+
+    // As large as fits; scrolls if even the smallest size doesn't.
+    function showText(text) {
+      const box = document.getElementById("text");
+      document.body.classList.toggle("with-text", !!text);
+      if (box.textContent !== text) { box.textContent = text; box.scrollTop = 0; }
+      if (!text) return;
+      let size = 32;
+      do { box.style.fontSize = size + "px"; } while (box.scrollHeight > box.clientHeight && (size -= 2) >= 16);
+    }
+    addEventListener("resize", () => showText(document.getElementById("text").textContent));
 
     // Optional word clock shown over everything while nothing is playing
     // (outputs.web.idle_clock). Loaded only while shown, so it costs

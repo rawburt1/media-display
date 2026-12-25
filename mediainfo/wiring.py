@@ -393,6 +393,8 @@ def build_app_services(
             set_hitster_safe=orch.set_hitster_safe,
             request_artwork_refresh=orch.request_artwork_refresh,
             request_rotation_now=orch.request_rotation_now,
+            get_display_mode=orch.get_display_mode,
+            set_display_mode=orch.set_display_mode,
         ),
         page_links=_collect_page_links(outputs),
         led_screens=LedScreens(

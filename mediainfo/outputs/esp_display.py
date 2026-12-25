@@ -29,12 +29,14 @@ import io
 import logging
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Hashable, Optional
 
 from flask import Blueprint, Response, jsonify, render_template, request
 from PIL import Image, ImageOps
 
 from mediainfo.config import EspDisplayConfig
+from mediainfo.display_modes import TEXT
+from mediainfo.imaging import text_panel
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.imaging.transforms import parse_pipeline
 from mediainfo.outputs.base import Output
@@ -62,6 +64,10 @@ def render_for_panel(image_path: Path, width: int, height: int, fit: str, qualit
             canvas = Image.new("RGB", size, (0, 0, 0))
             canvas.paste(img, ((width - img.width) // 2, (height - img.height) // 2))
             img = canvas
+    return _baseline_jpeg(img, quality)
+
+
+def _baseline_jpeg(img: Image.Image, quality: int) -> bytes:
     buf = io.BytesIO()
     # progressive=False and no subsampling quirks: plain baseline JPEG is
     # what JPEGDEC on the ESP32 decodes reliably.
@@ -78,6 +84,7 @@ class EspDisplayOutput(Output):
     # Show the source's own cover (e.g. Sonos) right away, instead of
     # waiting for enrichment - see Output.early_artwork.
     early_artwork = True
+    mode_role = TEXT
 
     def __init__(self, config: EspDisplayConfig):
         self.config = config
@@ -86,6 +93,8 @@ class EspDisplayOutput(Output):
         self._jpeg: Optional[bytes] = None
         self._version: str = IDLE_STATE
         self._now_playing: Optional[NowPlaying] = None
+        # Whether _jpeg is show_item()'s text rather than artwork.
+        self._shows_text = False
         self._url_prefix = ""
 
     # -- orchestrator hooks -----------------------------------------------
@@ -103,6 +112,7 @@ class EspDisplayOutput(Output):
                 shown = self._now_playing
                 keep = (
                     self._jpeg is not None
+                    and not self._shows_text
                     and shown is not None
                     and shown.identity == now_playing.identity
                 )
@@ -119,11 +129,23 @@ class EspDisplayOutput(Output):
             self.config.fit,
             self.config.jpeg_quality,
         )
+        self._show(jpeg, now_playing, text=False)
+
+    def frame_key(self, now_playing: NowPlaying) -> Hashable:
+        return text_panel.lines_for(now_playing)
+
+    def show_item(self, now_playing: NowPlaying) -> None:
+        size = (self.config.width, self.config.height)
+        image = text_panel.render(size, text_panel.lines_for(now_playing))
+        self._show(_baseline_jpeg(image, self.config.jpeg_quality), now_playing, text=True)
+
+    def _show(self, jpeg: bytes, now_playing: NowPlaying, text: bool) -> None:
         version = hashlib.sha1(jpeg).hexdigest()[:12]
         with self._lock:
             self._jpeg = jpeg
             self._version = version
             self._now_playing = now_playing
+            self._shows_text = text
         logger.debug("ESP display image updated: %s (%d bytes)", version, len(jpeg))
 
     def on_idle(self) -> None:

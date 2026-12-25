@@ -52,7 +52,7 @@ from flask import Blueprint, jsonify, redirect, render_template, request, send_f
 from PIL import Image, UnidentifiedImageError
 
 import mediainfo.outputs
-from mediainfo.app_services import AppServices
+from mediainfo.app_services import AppServices, OrchestratorCommands
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.imaging.pixoo16 import MODES, pin_path
 from mediainfo.cache import _atomic_save, CacheTier, ImageCache
@@ -73,6 +73,7 @@ from mediainfo.models import Artwork, NowPlaying
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.stores.musiclibrary import MusicLibrary
 from mediainfo.configui.appletv_pairing import AppleTvPairingManager
+from mediainfo.configui.display_mode import register_display_mode
 from mediainfo.configui.led_preview import (
     MAX_BYTES,
     PictureTooLarge,
@@ -175,6 +176,7 @@ class ConfigUiOutput(Output):
         self._history: Optional[PlaybackHistory] = None
         self._cache: Optional[ImageCache] = None
         self._led_screens: Optional[LedScreens] = None
+        self._commands: Optional[OrchestratorCommands] = None
         # Every other live HTTP output's own top-level page, for the
         # dashboard's quick-open links - see AppServices.page_links.
         self._page_links: list = []
@@ -243,6 +245,7 @@ class ConfigUiOutput(Output):
         self.set_history(services.history)
         self._cache = services.cache
         self._led_screens = services.led_screens
+        self._commands = services.commands
 
     def update(self, now_playing: NowPlaying, artwork: Artwork, image_path: Path) -> None:
         pass
@@ -828,6 +831,7 @@ class ConfigUiOutput(Output):
             return jsonify({"ok": ok, "message": message})
 
         register_led_preview(bp, lambda: self._led_screens)
+        register_display_mode(bp, lambda: self._commands)
 
         @bp.post("/api/preview/pixoo")
         def preview_pixoo():

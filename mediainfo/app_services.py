@@ -23,9 +23,10 @@ setters this replaces already treated None before.
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from mediainfo.cache import ImageCache
+from mediainfo.display_modes import ModeState, ScreenKey
 from mediainfo.led_screens import LedScreens
 from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.stores.history import PlaybackHistory
@@ -62,6 +63,8 @@ class OrchestratorCommands:
     set_hitster_safe: Callable[[bool], None]
     request_artwork_refresh: Callable[[], None]
     request_rotation_now: Callable[[], None]
+    get_display_mode: Optional[Callable[[], Tuple[ModeState, List[dict]]]] = None
+    set_display_mode: Optional[Callable[[int, str, List[ScreenKey]], None]] = None
 
 
 @dataclasses.dataclass

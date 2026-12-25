@@ -27,6 +27,7 @@ from mediainfo.stores.artwork_overrides import ArtworkOverrideStore
 from mediainfo.cache import ImageCache
 from mediainfo.config import AlertConfig
 from mediainfo.diagnostics import DELIVERED, HIDDEN_MUSIC, IDLE, delivery_state, selection_reason
+from mediainfo.display_modes import DRAWN, WITHOUT_PICTURE, DisplayModes, ModeState, ScreenKey
 from mediainfo.enrichers.base import ArtworkEnricher
 from mediainfo.enrichers.text_base import TextEnricher
 from mediainfo.stores.history import PlaybackHistory
@@ -128,6 +129,10 @@ class Orchestrator:
         # reads the sources again at once - see _on_hitster_changed().
         self._hitster_changed = threading.Event()
         self._hitster.listen(self._on_hitster_changed)
+        # Shared by every orchestrator a reload creates, like _hitster. The
+        # poll loop applies a change in _handle_commands().
+        self._modes = DisplayModes(outputs)
+        self._mode_changed = threading.Event()
         # Set cross-thread (e.g. by an MQTT "refresh artwork" command) to
         # ask for whatever is currently playing to be re-enriched and
         # re-pushed - see request_artwork_refresh(). Checked and cleared on
@@ -220,6 +225,22 @@ class Orchestrator:
         before start(). Toggles sent to either one then apply to both."""
         self._hitster = previous._hitster
 
+    def get_display_mode(self) -> Tuple[ModeState, List[dict]]:
+        """The display mode in use, and the screens that can take part."""
+        return self._modes.state(), self._modes.screens()
+
+    def set_display_mode(self, version: int, mode: str, members: List[ScreenKey]) -> None:
+        """See DisplayModes.change(). Safe to call from any thread."""
+        self._modes.change(version, mode, members)
+
+    def share_display_mode(self, previous: Orchestrator) -> None:
+        """Keep the mode through a reload. Call before start()."""
+        self._modes = self._modes.carry_over(previous._modes)
+
+    def _on_mode_changed(self) -> None:
+        self._mode_changed.set()
+        self._wake.set()
+
     def _on_hitster_changed(self, enabled: bool) -> None:
         """Runs on the caller's thread. The outputs' own workers clear music,
         so a slow source can't delay it. Only the poll thread touches the
@@ -275,6 +296,8 @@ class Orchestrator:
             )
         self._artwork.is_current = self._idle.is_current = lambda i: self._workers[i].current()
         self._hitster.listen(self._on_hitster_changed)
+        self._modes.listen(self._on_mode_changed)
+        self._mode_changed.set()
         if self._hitster.enabled():
             # A reload may have stopped the old workers before they cleared.
             for worker in self._workers.values():
@@ -330,6 +353,7 @@ class Orchestrator:
                 for worker in self._workers.values():
                     worker.staged.clear()
                     worker.schedule = None
+                self._router.frames.clear()
                 logger.exception("Unexpected error in orchestrator loop")
                 if polling:
                     self._health.record_failed_tick(time.monotonic())
@@ -457,6 +481,11 @@ class Orchestrator:
         """Act on "refresh artwork" and "next image", once per request however
         often it was repeated meanwhile. "Next image" only marks the rotations
         as due; the caller runs them. Returns whether there was anything."""
+        mode = self._mode_changed.is_set()
+        if mode:
+            self._mode_changed.clear()
+            state = self._modes.state()
+            self._router.apply_mode(state.mode, self._modes.indices(state))
         refresh = self._refresh_artwork_requested.is_set()
         if refresh:
             self._refresh_artwork_requested.clear()
@@ -465,7 +494,7 @@ class Orchestrator:
         if rotate:
             self._rotate_now_requested.clear()
             self._force_rotation()
-        return refresh or rotate
+        return refresh or rotate or mode
 
     def _retry_due_outputs(self) -> None:
         """Resolve the latest state *after* polling and rotation. In particular,
@@ -495,8 +524,8 @@ class Orchestrator:
                     self._call_output(index, output.on_idle)
                 elif current is not None and not output.receives_playing_images:
                     self._call_output(index, output.on_new_item, copy.copy(current), self.cache)
-                elif current is not None and current.images:
-                    self._artwork.show_image_for_output(group, index, output)
+                elif self._router.show_current(group, index):
+                    pass
                 elif output.handles_images and index in self._idle.rotation_state:
                     self._idle.show_image_for_output(index, output)
                 else:
@@ -525,7 +554,7 @@ class Orchestrator:
             )
             for index in group.output_indices:
                 if index not in group.filtered_outputs:
-                    self._artwork.show_image_for_output(group, index, self.outputs[index])
+                    self._router.show_current(group, index)
 
     def _force_rotation(self) -> None:
         """Reset every group's rotation clock so _router.tick()'s normal
@@ -592,11 +621,19 @@ class Orchestrator:
         items = [a for a in args if isinstance(a, NowPlaying)]
         shows_idle = func == output.on_idle or any(a.source == "idle" for a in items)
         outcome = IDLE if shows_idle else DELIVERED
+        self._router.frames.pop(index, None)
+        if items and func == getattr(output, "show_item", None):
+            self._router.frames[index] = output.frame_key(items[0])
+        if isinstance(getattr(output, "mode_role", None), str):
+            role = None if shows_idle or not items else self._router.role(index, items[0])
+            run = partial(self._in_role, output, role, func, *args)
+        else:
+            run = partial(func, *args)
         if index in self._workers:
             self._retries.pop(index, None)
             self._workers[index].staged.append(
                 Action(
-                    partial(func, *args),
+                    run,
                     music=any(a.media_type == "music" for a in items),
                     # Metadata alone leaves the old picture on an image output.
                     replaces=func != output.on_new_item or not output.handles_images,
@@ -605,12 +642,19 @@ class Orchestrator:
             )
             return
         try:
-            result = func(*args)
+            result = run()
         except Exception as exc:
             logger.exception("Output error in %s", func)
             self._record_delivery(index, str(exc))
         else:
             self._record_delivery(index, None, delivery_outcome(outcome, result))
+
+    @staticmethod
+    def _in_role(output: Output, role: Optional[str], func, *args):
+        """Set together with the call it is for, on the output's own thread,
+        so a role never applies to another item."""
+        output.role = role
+        return func(*args)
 
     def _record_delivery(
         self, index: int, error: Optional[str], outcome: Optional[str] = None
@@ -621,6 +665,7 @@ class Orchestrator:
             self._health.record_output_success(index, outcome, time.monotonic())
             return
         now = time.monotonic()
+        self._router.frames.pop(index, None)
         self._health.record_output_error(index, error, now)
         if getattr(self.outputs[index], "retry_delivery", False) is True:
             previous = self._retry_delay.get(index, 0)
@@ -699,6 +744,8 @@ class Orchestrator:
             return (HIDDEN if hidden and group.rejection == HIDDEN_MUSIC else UNAVAILABLE), None
         if hidden and item.media_type == "music":
             return HIDDEN, None
+        if self._router.role(index, item) in DRAWN:
+            return UNAVAILABLE, None
         picture, _ = self.outputs[index].shown.get()  # type: ignore[attr-defined]
         if picture is not None and picture.identity == item.identity:
             return READY, picture
@@ -720,6 +767,7 @@ class Orchestrator:
         shows_pictures = bool(
             getattr(output, "handles_images", True)
             and getattr(output, "receives_playing_images", True)
+            and self._router.role(index, item) not in WITHOUT_PICTURE
         )
         return {
             "selection_reason": reason,

@@ -16,9 +16,10 @@ from __future__ import annotations
 import copy
 import logging
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Hashable, List, Optional
 
 from mediainfo.cache import CacheTier, ImageCache
+from mediainfo.display_modes import DRAWN, NORMAL, WITHOUT_PICTURE, role_for
 from mediainfo.stores.history import PlaybackHistory
 from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_artwork import _ArtworkPipeline
@@ -57,6 +58,71 @@ class _RoutingEngine:
         # Route groups (see _RouteGroup): every output lives in exactly one
         # group; a group's outputs share the item they show.
         self.groups: List[_RouteGroup] = build_groups(outputs)
+        # Display mode (see display_modes.py) and the outputs it is for.
+        self._mode = NORMAL
+        self._mode_indices: frozenset = frozenset()
+        # Frame last given to an output through show_item(), by index.
+        # The orchestrator keeps it up to date - see its _call_output().
+        self.frames: Dict[int, Hashable] = {}
+
+    def role(self, index: int, item: Optional[NowPlaying]) -> Optional[str]:
+        """How output `index` shows `item` in the current display mode; None
+        for as usual."""
+        if item is None or index not in self._mode_indices:
+            return None
+        return role_for(
+            getattr(self.outputs[index], "mode_role", None), self._mode, item.media_type
+        )
+
+    def apply_mode(self, mode: str, indices: frozenset) -> None:
+        """Switch display mode and redraw what now looks different, from what
+        is already playing."""
+        before = [
+            (group, index, self.role(index, group.current))
+            for group in self.groups
+            for index in group.output_indices
+            if group.current is not None and index not in group.filtered_outputs
+        ]
+        self._mode, self._mode_indices = mode, indices
+        changed = [
+            (group, index)
+            for group, index, role in before
+            if self.role(index, group.current) != role
+        ]
+        for group, index in changed:
+            output = self.outputs[index]
+            self._call_output(index, output.on_new_item, copy.copy(group.current), self.cache)
+            self._show(group, index, force=True)
+        if changed:
+            # One without a picture may need, or no longer need, a wallpaper.
+            self._idle.forget_pushed([index for _, index in changed])
+            self._show_idle()
+
+    def _show(self, group: _RouteGroup, index: int, *, force: bool = False) -> None:
+        """Give an output the group's item, as artwork or drawn from the item
+        itself. The latter only if it looks different now, or with `force`."""
+        assert group.current is not None
+        output = self.outputs[index]
+        if self.role(index, group.current) in DRAWN:
+            if force or self.frames.get(index) != output.frame_key(group.current):
+                self._call_output(index, output.show_item, copy.copy(group.current))
+        elif group.current.images:
+            self._artwork.show_image_for_output(group, index, output)
+
+    def show_current(self, group: _RouteGroup, index: int) -> bool:
+        """Send the group's item again. False if this output can't show it."""
+        if group.current is None:
+            return False
+        if self.role(index, group.current) not in DRAWN and not group.current.images:
+            return False
+        self._show(group, index, force=True)
+        return True
+
+    def _update_drawn(self, group: _RouteGroup) -> None:
+        """Playback moved on, or the item's genres became known."""
+        for index in group.output_indices:
+            if index not in group.filtered_outputs and self.role(index, group.current) in DRAWN:
+                self._show(group, index)
 
     def tick(self, results: List[NowPlaying], history: Optional[PlaybackHistory]) -> None:
         # Route: each group gets the highest-priority result it accepts.
@@ -128,6 +194,7 @@ class _RoutingEngine:
                 for index in group.output_indices
                 if getattr(self.outputs[index], "early_artwork", False) is True
                 and passes_filter(item, getattr(self.outputs[index], "config", None))
+                and self.role(index, item) not in DRAWN
             ]
             if not targets:
                 continue
@@ -204,9 +271,11 @@ class _RoutingEngine:
         if transition is _Transition.SAME_ITEM_ROTATE:
             self._refresh_position(group, now_playing)
             self._maybe_rotate(group)
+            self._update_drawn(group)
         elif transition is _Transition.SAME_ITEM_NO_ARTWORK:
             self._refresh_position(group, now_playing)
             self._recheck_filters(group)
+            self._update_drawn(group)
             # Same no-artwork item: the group's image outputs stay in the
             # idle-wallpaper set computed at the end of tick(), without
             # text-only outputs being notified to go idle.
@@ -312,6 +381,10 @@ class _RoutingEngine:
                 # the orchestrator thread keeps mutating in place.
                 self._call_output(index, output.on_new_item, copy.copy(now_playing), self.cache)
 
+        for index in group.output_indices:
+            if index not in group.filtered_outputs and self.role(index, now_playing) in DRAWN:
+                self._show(group, index, force=not artwork_only)
+
         if not now_playing.images:
             logger.warning("No artwork available for %s", now_playing.title)
             group.rotation_state = {}
@@ -323,7 +396,7 @@ class _RoutingEngine:
             len(now_playing.images), group.output_indices
         )
         for index in group.output_indices:
-            if index not in group.filtered_outputs:
+            if index not in group.filtered_outputs and self.role(index, now_playing) not in DRAWN:
                 output = self.outputs[index]
                 if (
                     self._artwork.background is not None
@@ -390,8 +463,7 @@ class _RoutingEngine:
                     type(output).__name__,
                 )
                 self._call_output(index, output.on_new_item, copy.copy(group.current), self.cache)
-                if group.current.images:
-                    self._artwork.show_image_for_output(group, index, output)
+                self._show(group, index, force=True)
 
     def _maybe_rotate(self, group: _RouteGroup) -> None:
         """Advance (or, for a single-image item, simply re-push) each
@@ -414,7 +486,7 @@ class _RoutingEngine:
         now = time.monotonic()
         multi_image = len(group.current.images) > 1
         for index in group.output_indices:
-            if index in group.filtered_outputs:
+            if index in group.filtered_outputs or self.role(index, group.current) in DRAWN:
                 continue
             state = group.rotation_state.get(index)
             if state is None or now - state.last_rotation < self.rotation_interval_seconds:
@@ -453,6 +525,8 @@ class _RoutingEngine:
                 for index in group.output_indices:
                     output = self.outputs[index]
                     if index in group.filtered_outputs or not output.handles_images:
+                        continue
+                    if self.role(index, group.current) in WITHOUT_PICTURE:
                         continue
                     wallpaper.add(index)
                     # These devices have no metadata view to replace the

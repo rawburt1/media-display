@@ -380,3 +380,6 @@ body.nav-open #sidebar {
 .sim-picture { display: flex; align-items: center; justify-content: center; aspect-ratio: 1 / 1; max-width: 240px;
   margin-bottom: 8px; padding: 0; text-align: center; background: #000; color: #c3cad9; border-radius: 6px; overflow: hidden; }
 .sim-picture img { width: 100%; image-rendering: pixelated; }
+
+/* Displays > Display mode */
+.mode-screen { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
