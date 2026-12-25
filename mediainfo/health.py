@@ -81,14 +81,19 @@ def _inactive_outputs(active_types: set, registry: dict, config_outputs: dict) -
     return entries
 
 
-def _reason_for_source(source, backed_off: bool, is_active: bool) -> AvailabilityReason:
+def _reason_for_source(
+    source, backed_off: bool, is_active: bool, raised: bool = False
+) -> AvailabilityReason:
     """The AvailabilityReason behind a source's entry - see
     mediainfo/status.py for the Health/Activity model this feeds. A
     migrated source's own reported reason is trusted outright; an
     unmigrated one (availability_reason still None - see
     MediaSource.availability_reason) falls back to the same binary
     backoff-based read health.py has always used, so its raw status
-    below comes out byte-identical to before Fas 10."""
+    below comes out byte-identical to before Fas 10. A source whose latest
+    poll raised never got to update its own reason, so that one is ignored."""
+    if raised:
+        return AvailabilityReason.API_ERROR
     if source.availability_reason is not None:
         return source.availability_reason
     if backed_off:
@@ -132,13 +137,14 @@ def make_health_provider(orch: Orchestrator, config: Config, outputs: list):
         # Fas 10, so its raw status here is unchanged.
         backoff_seconds = data["source_backoff_seconds"]
         failing_for_seconds = data["source_failing_for_seconds"]
+        source_exceptions = data.get("source_exceptions", {})
         active_source_names = {s.name for s in orch.sources}
         sources = []
         for source in orch.sources:
             backed_off = source.name in backoff_seconds
             is_active = source.name == active_source
             device_status = translate_availability(
-                _reason_for_source(source, backed_off, is_active)
+                _reason_for_source(source, backed_off, is_active, source.name in source_exceptions)
             )
             if device_status.health == Health.ERROR:
                 status = "error"
@@ -163,6 +169,8 @@ def make_health_provider(orch: Orchestrator, config: Config, outputs: list):
                 # gets a warning message - Health should only indicate
                 # actual problems.
                 entry["last_error"] = device_status.label
+                if source.name in source_exceptions:
+                    entry["last_error"] += f" ({source_exceptions[source.name]})"
             entry.update(config_detail_fields(config.sources.get(source.name)))
             entry.update(source.health_check() or {})
             sources.append(entry)
@@ -267,6 +275,8 @@ def make_health_provider(orch: Orchestrator, config: Config, outputs: list):
             "schema_version": HEALTH_SCHEMA_VERSION,
             "uptime_seconds": data["uptime_seconds"],
             "seconds_since_last_tick": data["seconds_since_last_tick"],
+            "seconds_since_last_successful_tick": data.get("seconds_since_last_successful_tick"),
+            "consecutive_tick_failures": data.get("consecutive_tick_failures", 0),
             "poll_interval_seconds": data["poll_interval_seconds"],
             "rotation_interval_seconds": data["rotation_interval_seconds"],
             "now_playing": data["now_playing"],

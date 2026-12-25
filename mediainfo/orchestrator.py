@@ -141,7 +141,7 @@ class Orchestrator:
         self._retry_delay: dict[int, float] = {}
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._watchdog_thread = threading.Thread(target=self._supervise, daemon=True)
-        # How stale seconds_since_last_tick must get before the watchdog
+        # How old the last successful tick must get before the watchdog
         # logs a CRITICAL line - scaled off poll_interval_seconds (so a
         # fast-polling setup gets a tighter alarm) with a floor, so a very
         # short poll interval doesn't make the watchdog trigger-happy over
@@ -253,16 +253,20 @@ class Orchestrator:
 
     def _run(self) -> None:
         next_poll = 0.0
+        self._health.record_loop_start(time.monotonic())
         while not self._stop_event.is_set():
             self._wake.clear()
+            polling = False
             try:
                 # A completion wakes the owner without polling the sources
                 # again or resetting the poll interval.
                 self._collect_deliveries()
                 if time.monotonic() >= next_poll:
+                    polling = True
                     self._tick()
                     self._flush()
                     self._health.record_tick(time.monotonic())
+                    polling = False
                     next_poll = time.monotonic() + self._next_wait_seconds()
                 self._publish_ready()
                 if self._retries:
@@ -273,7 +277,8 @@ class Orchestrator:
                     worker.staged.clear()
                     worker.schedule = None
                 logger.exception("Unexpected error in orchestrator loop")
-                self._health.record_tick(time.monotonic())
+                if polling:
+                    self._health.record_failed_tick(time.monotonic())
                 next_poll = time.monotonic() + self.poll_interval_seconds
             if not self._stop_event.is_set():
                 self._wake.wait(max(0, next_poll - time.monotonic()))
@@ -325,19 +330,24 @@ class Orchestrator:
 
     def _check_watchdog(self) -> None:
         now = time.monotonic()
-        last_tick_at = self._health.last_tick_at
-        if last_tick_at is None:
-            return  # hasn't completed its first tick yet - not stale, just starting
-        stale_for = now - last_tick_at
+        # Before the first successful tick, count from when the loop started:
+        # the very first poll can hang too.
+        last_good = self._health.last_successful_tick_at
+        if last_good is None:
+            last_good = self._health.loop_started_at
+        if last_good is None:
+            return  # not started yet
+        stale_for = now - last_good
         is_stale = stale_for >= self._watchdog_stale_seconds
         if is_stale:
             logger.critical(
-                "Orchestrator poll loop hasn't completed a tick in %.0fs (expected every "
-                "%.0fs) - it may be stuck or dead",
+                "Orchestrator poll loop hasn't completed a successful tick in %.0fs (expected "
+                "every %.0fs, %d failed since) - it may be stuck or dead",
                 stale_for,
                 self.poll_interval_seconds,
+                self._health.consecutive_tick_failures,
             )
-        self._alerts.check_watchdog(last_tick_at if is_stale else None, now)
+        self._alerts.check_watchdog(last_good if is_stale else None, now)
 
     def _tick(self) -> None:
         self._maybe_purge_cache()

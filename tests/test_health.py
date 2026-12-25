@@ -20,6 +20,8 @@ _DOCUMENTED_TOP_LEVEL_FIELDS = {
     "schema_version",
     "uptime_seconds",
     "seconds_since_last_tick",
+    "seconds_since_last_successful_tick",
+    "consecutive_tick_failures",
     "poll_interval_seconds",
     "rotation_interval_seconds",
     "now_playing",

@@ -424,10 +424,11 @@ class ImageCache:
         """
         base_dir = original_path.parent
         key = f"{original_path.stem}_{cache_key}"
-        existing = self._find_existing(key, base_dir)
-        if existing is not None:
-            existing.touch()  # see get_path()'s matching comment
-            return existing
+        # Exactly the image: _find_existing() would also match the .json sidecar.
+        out_path = base_dir / f"{key}.png"
+        if out_path.exists():
+            out_path.touch()  # see get_path()'s matching comment
+            return out_path
 
         result = build(Image.open(original_path))
         if isinstance(result, tuple):
@@ -435,7 +436,6 @@ class ImageCache:
         else:
             image, metadata = result, None
 
-        out_path = base_dir / f"{key}.png"
         _atomic_save(image, out_path, format="PNG")
         if metadata is not None:
             _atomic_write_text(json.dumps(metadata, indent=2), base_dir / f"{key}.json")

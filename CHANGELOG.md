@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A media source that raises an unexpected error no longer stops the sources
+  after it from being read; it is retried with the usual backoff and shown as
+  an error in `/health`.
+- The watchdog now also alerts when the very first poll hangs or every poll
+  fails. `/health` gains `seconds_since_last_successful_tick` and
+  `consecutive_tick_failures`.
+- With Pixoo text removal on, the image cache could return the metadata file
+  instead of the image.
+- A failed write while refreshing the unified media data cache no longer
+  blocks later refreshes of the same file.
+
 ### Changed
 - **The Pixoo 16×16 has its own output type, `outputs.pixoo16`**, and its own
   page in the config UI, showing only the settings that work on 16×16 pixels.

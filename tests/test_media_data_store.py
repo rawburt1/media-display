@@ -1590,3 +1590,31 @@ def test_resolve_content_cache_hit_bumps_mtime(tmp_path):
     fetch_fn.assert_not_called()  # a pure cache hit - not stale
     assert result == path
     assert path.stat().st_mtime > old_time
+
+
+def test_failed_background_write_does_not_block_the_next_refresh(tmp_path):
+    store = _store(tmp_path)
+    path = tmp_path / "item" / "cover.jpg"
+    path.parent.mkdir()
+    path.write_bytes(b"old")
+    entries = []
+
+    def refresh():
+        with patch.object(store, "_is_stale", return_value=True):
+            served = store._resolve_content(
+                path.parent,
+                path.name,
+                lambda metadata: None,
+                lambda metadata, entry: entries.append(entry),
+                1,
+                lambda: (b"new", "test"),
+            )
+        assert served == path
+        _wait_for_background_refresh(store)
+
+    with patch.object(store, "_atomic_write_bytes", side_effect=OSError("disk full")):
+        refresh()
+    assert path.read_bytes() == b"old" and not entries
+
+    refresh()
+    assert path.read_bytes() == b"new" and len(entries) == 1

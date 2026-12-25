@@ -30,6 +30,13 @@ class _HealthTracker:
         # _tick() call never returns control to _run() to update anything
         # itself. See seconds_since_last_tick in /health.
         self.last_tick_at: Optional[float] = None
+        # When the poll loop started, and when a poll last went through
+        # without raising. A single broken source doesn't count as a failed
+        # poll - it is isolated by _SourcePoller. The watchdog goes by these,
+        # so a first poll that hangs and polls that keep failing both alert.
+        self.loop_started_at: Optional[float] = None
+        self.last_successful_tick_at: Optional[float] = None
+        self.consecutive_tick_failures = 0
         self.source_polled: Dict[str, float] = {}
         self.source_backoff: Dict[str, _BackoffState] = {}
         # When the current (still-ongoing) failure streak for a source
@@ -37,6 +44,9 @@ class _HealthTracker:
         # cleared on recovery" discipline as output_error_since. Used by
         # alerting.AlertManager.
         self.source_error_since: Dict[str, float] = {}
+        # Type name of the exception a source's latest poll raised - never
+        # its text, which can hold URLs and credentials.
+        self.source_exceptions: Dict[str, str] = {}
         self.output_errors: Dict[int, Tuple[str, float]] = {}
         # When the current (still-ongoing) error streak for an output
         # began - set once on the first error and left untouched by
@@ -45,8 +55,23 @@ class _HealthTracker:
         # Used by alerting.AlertManager. Cleared on recovery.
         self.output_error_since: Dict[int, float] = {}
 
+    def record_loop_start(self, now: float) -> None:
+        self.loop_started_at = now
+
     def record_tick(self, now: float) -> None:
         self.last_tick_at = now
+        self.last_successful_tick_at = now
+        self.consecutive_tick_failures = 0
+
+    def record_failed_tick(self, now: float) -> None:
+        self.last_tick_at = now
+        self.consecutive_tick_failures += 1
+
+    def record_source_exception(self, name: str, type_name: str) -> None:
+        self.source_exceptions[name] = type_name
+
+    def clear_source_exception(self, name: str) -> None:
+        self.source_exceptions.pop(name, None)
 
     def record_poll(self, name: str, now: float) -> None:
         self.source_polled[name] = now
@@ -76,6 +101,12 @@ class _HealthTracker:
             "seconds_since_last_tick": (
                 round(now - self.last_tick_at, 1) if self.last_tick_at is not None else None
             ),
+            "seconds_since_last_successful_tick": (
+                round(now - self.last_successful_tick_at, 1)
+                if self.last_successful_tick_at is not None
+                else None
+            ),
+            "consecutive_tick_failures": self.consecutive_tick_failures,
             "active_source": self.active_source_name,
             "source_last_polled_ago": {
                 name: round(now - ts, 1) for name, ts in self.source_polled.items()
@@ -87,6 +118,7 @@ class _HealthTracker:
             "source_failing_for_seconds": {
                 name: round(now - since, 1) for name, since in self.source_error_since.items()
             },
+            "source_exceptions": dict(self.source_exceptions),
             "output_errors": {
                 i: {
                     "message": msg,

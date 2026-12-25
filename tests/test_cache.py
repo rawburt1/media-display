@@ -937,6 +937,28 @@ def test_get_derived_path_writes_metadata_sidecar_when_build_returns_a_tuple(tmp
     assert json.loads(sidecar.read_text()) == {"removed_count": 2, "method": "inpaint"}
 
 
+def test_get_derived_path_never_returns_the_sidecar(tmp_path):
+    from PIL import Image
+
+    original = _save_source_image(tmp_path / "art.jpg")
+    cache = ImageCache(tmp_path / "cache")
+    builds = []
+
+    def build(img):
+        builds.append(1)
+        return Image.new("RGB", (16, 16)), {"removed_count": 2}
+
+    path = cache.get_derived_path(original, "key1", build)
+    assert cache.get_derived_path(original, "key1", build) == path
+    assert len(builds) == 1
+
+    path.unlink()  # only the sidecar is left
+    assert cache.get_derived_path(original, "key1", build) == path
+    assert len(builds) == 2
+    with Image.open(path) as image:
+        assert image.size == (16, 16)
+
+
 def test_get_derived_path_no_sidecar_when_build_returns_plain_image(tmp_path):
     from PIL import Image
 

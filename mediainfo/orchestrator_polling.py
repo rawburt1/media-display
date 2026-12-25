@@ -10,6 +10,7 @@ the new list immediately.
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Callable, List, Optional
 
@@ -17,6 +18,8 @@ from mediainfo.models import NowPlaying
 from mediainfo.orchestrator_health import _BackoffState, _HealthTracker
 from mediainfo.orchestrator_state import _RouteGroup
 from mediainfo.sources.base import MediaSource
+
+logger = logging.getLogger(__name__)
 
 # Backoff for sources whose device/service couldn't be reached (see
 # MediaSource.last_poll_failed) - doubles after each consecutive failure,
@@ -81,7 +84,16 @@ class _SourcePoller:
                 continue  # backing off: skip polling this source this tick
 
             self._health.record_poll(name, now)
-            result = source.get_now_playing()
+            try:
+                result = source.get_now_playing()
+            except Exception as exc:
+                # Sources should catch their own errors. One that doesn't is
+                # treated as unreachable, so the others still get polled.
+                self._log_unexpected_error(source, name)
+                self._health.record_source_exception(name, type(exc).__name__)
+                self._health.record_backoff(name, self._next_backoff(backoff, now), now)
+                continue
+            self._health.clear_source_exception(name)
 
             if getattr(source, "last_poll_failed", False):
                 self._health.record_backoff(name, self._next_backoff(backoff, now), now)
@@ -108,6 +120,16 @@ class _SourcePoller:
 
         self._health.set_active_source(active_source_name)
         return results
+
+    @staticmethod
+    def _log_unexpected_error(source: MediaSource, name: str) -> None:
+        # Quiet after the first failure in a row; duck-typed test doubles
+        # may lack the method.
+        log = getattr(source, "log_poll_error", None)
+        if log is not None:
+            log(logger, "Unexpected error polling source %s", name)
+        else:
+            logger.exception("Unexpected error polling source %s", name)
 
     def _next_backoff(self, previous: Optional["_BackoffState"], now: float) -> "_BackoffState":
         if previous is None:

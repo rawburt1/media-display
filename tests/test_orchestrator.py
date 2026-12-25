@@ -1,6 +1,7 @@
 """Tests for Orchestrator idle wallpaper handling."""
 
 import logging
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -2588,3 +2589,144 @@ def test_strips_dash_edition_note_in_orchestrator():
     orchestrator = _tick_with_now_playing(now_playing)
 
     assert orchestrator._groups[0].current.title == "Help!"
+
+
+# ---------------------------------------------------------------------------
+# A source that raises, and a poll loop that never succeeds
+# ---------------------------------------------------------------------------
+
+
+def _source(name, **kwargs):
+    source = MagicMock(last_poll_failed=False, availability_reason=None)
+    source.name = name
+    source.health_check.return_value = None
+    source.get_now_playing.configure_mock(**kwargs)
+    return source
+
+
+def test_raising_source_is_backed_off_and_the_next_one_is_used():
+    from mediainfo.health import make_health_provider
+    from mediainfo.status import AvailabilityReason
+
+    a = _source("a", side_effect=KeyError("http://host/?token=hunter2"))
+    # What it reported before it started raising must not hide the error.
+    a.availability_reason = AvailabilityReason.PLAYING
+    b = _source("b", return_value=_movie_item(title="B"))
+    orch = _orchestrator_with_sources([a, b])
+    config = MagicMock(sources={}, outputs={}, enrichers={}, idle={})
+    clock = _FakeClock()
+
+    def health_of_a():
+        health = make_health_provider(orch, config, [])()
+        assert "hunter2" not in str(health)
+        return next(s for s in health["sources"] if s["name"] == "a")
+
+    with patch("mediainfo.orchestrator.time.monotonic", clock):
+        assert [r.title for r in orch._poll_sources()] == ["B"]
+        entry = health_of_a()
+        assert entry["status"] == "error"
+        assert "KeyError" in entry["last_error"]
+        assert entry["retry_in_seconds"] > 0
+
+        orch._poll_sources()
+        assert a.get_now_playing.call_count == 1  # backing off
+
+        clock.now += orch._health.source_backoff["a"].delay + 1
+        a.get_now_playing.configure_mock(side_effect=None, return_value=None)
+        a.availability_reason = AvailabilityReason.IDLE
+        assert [r.title for r in orch._poll_sources()] == ["B"]
+        entry = health_of_a()  # recovered, although nothing is playing
+        assert entry["status"] == "idle" and "last_error" not in entry
+
+        a.get_now_playing.return_value = _movie_item(title="A")
+        assert [r.title for r in orch._poll_sources()] == ["A"]
+
+
+def test_watchdog_alerts_when_the_first_poll_never_finishes(caplog):
+    orch = _health_orchestrator()
+    clock = _FakeClock()
+    with (
+        patch("mediainfo.orchestrator.time.monotonic", clock),
+        patch.object(orch._alerts, "check_watchdog") as check,
+    ):
+        orch._health.record_loop_start(clock.now)
+        started = clock.now
+        orch._check_watchdog()
+        assert check.call_args.args[0] is None
+
+        clock.now += orch._watchdog_stale_seconds + 1
+        orch._check_watchdog()
+        assert check.call_args.args[0] == started
+        assert "stuck or dead" in caplog.text
+
+        orch._health.record_tick(clock.now)
+        orch._check_watchdog()
+        assert check.call_args.args[0] is None
+
+
+def test_watchdog_alerts_when_every_poll_fails(caplog):
+    orch = _health_orchestrator()
+    clock = _FakeClock()
+    with (
+        patch("mediainfo.orchestrator.time.monotonic", clock),
+        patch.object(orch._alerts, "check_watchdog") as check,
+    ):
+        orch._health.record_tick(clock.now)
+        last_good = clock.now
+        for _ in range(3):
+            clock.now += orch._watchdog_stale_seconds / 2
+            orch._health.record_failed_tick(clock.now)
+        orch._check_watchdog()
+        assert check.call_args.args[0] == last_good
+        assert "3 failed" in caplog.text
+
+        health = orch.get_health()
+        assert health["seconds_since_last_tick"] == 0
+        assert health["seconds_since_last_successful_tick"] == clock.now - last_good
+        assert health["consecutive_tick_failures"] == 3
+
+        orch._health.record_tick(clock.now)
+        assert orch.get_health()["consecutive_tick_failures"] == 0
+
+
+def test_run_loop_tells_failed_polls_from_other_wakeups():
+    """A failing poll counts as failed; a wake-up for a finished delivery
+    is not a poll at all."""
+    orch = _health_orchestrator()
+    done = threading.Event()
+    orch.poll_interval_seconds = 0.01
+
+    def tick():
+        if orch._health.consecutive_tick_failures >= 2:
+            done.set()
+        raise RuntimeError("boom")
+
+    with patch.object(orch, "_tick", side_effect=tick):
+        orch.start()
+        try:
+            assert done.wait(5)
+            assert orch._health.last_successful_tick_at is None
+            assert orch._health.last_tick_at is not None
+        finally:
+            orch.stop()
+            orch.join()
+
+    orch = _health_orchestrator()
+    orch.poll_interval_seconds = 60
+    polled, woken = threading.Event(), threading.Event()
+    calls = []
+
+    def publish():
+        calls.append(orch._health.last_tick_at)
+        (woken if len(calls) > 1 else polled).set()
+
+    with patch.object(orch, "_tick"), patch.object(orch, "_publish_ready", side_effect=publish):
+        orch.start()
+        try:
+            assert polled.wait(5)
+            while not woken.wait(0.01):
+                orch._wake.set()
+            assert calls[0] == calls[1]
+        finally:
+            orch.stop()
+            orch.join()

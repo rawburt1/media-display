@@ -342,20 +342,30 @@ class MediaDataStore:
             result = None
 
         with self._lock:
-            metadata = self._read_metadata(item_dir)
-            entry = get_entry(metadata)
-            now = self._now_iso()
-            if entry is None:
-                entry = {"path": filename, "source": "", "last_checked": now, "last_updated": now}
-            entry["last_checked"] = now
-            if result is not None:
-                content, source = result
-                self._atomic_write_bytes(path, content)
-                entry["source"] = source
-                entry["last_updated"] = now
-            set_entry(metadata, entry)
-            self._write_metadata(item_dir, metadata)
-            self._refresh_in_progress.discard(path)
+            try:
+                metadata = self._read_metadata(item_dir)
+                entry = get_entry(metadata)
+                now = self._now_iso()
+                if entry is None:
+                    entry = {
+                        "path": filename,
+                        "source": "",
+                        "last_checked": now,
+                        "last_updated": now,
+                    }
+                entry["last_checked"] = now
+                if result is not None:
+                    content, source = result
+                    self._atomic_write_bytes(path, content)
+                    entry["source"] = source
+                    entry["last_updated"] = now
+                set_entry(metadata, entry)
+                self._write_metadata(item_dir, metadata)
+            except Exception:
+                logger.exception("MediaDataStore: could not save refreshed %s", path)
+            finally:
+                # Always, or this file would never be refreshed again.
+                self._refresh_in_progress.discard(path)
 
     def _resolve_artwork(
         self,

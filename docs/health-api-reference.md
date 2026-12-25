@@ -44,6 +44,8 @@ identifies this document's version. The rule mirrors config.yaml's
 | `schema_version` | integer | This document's version - see above. |
 | `uptime_seconds` | number | Seconds since the orchestrator started. |
 | `seconds_since_last_tick` | number \| null | Seconds since the poll loop last completed an iteration (successfully or otherwise - see below). `null` before the very first tick. A large or ever-growing value means the poll loop is stuck or dead - nothing is being polled, enriched, or pushed to outputs, even though the process itself is still running. |
+| `seconds_since_last_successful_tick` | number \| null | Seconds since a poll last went through without an unexpected error. `null` until the first one has. A single failing source doesn't make a poll fail. |
+| `consecutive_tick_failures` | integer | How many polls in a row have failed with an unexpected error. `0` after a successful one. |
 | `poll_interval_seconds` | number | Current `poll_interval_seconds` config value. |
 | `rotation_interval_seconds` | number | Current `rotation_interval_seconds` config value. |
 | `now_playing` | object \| null | The current highest-priority bound item (pre-routing global winner - see `output_now_playing`-style per-output binding on each `outputs[]` entry for per-output routing setups). `null` when nothing is playing. Shape: `{"source", "media_type", "title", "subtitle", "images": [string, ...]}`. |
@@ -64,7 +66,7 @@ identifies this document's version. The rule mirrors config.yaml's
 | `last_polled_ago_seconds` | number | Present once the source has been polled at least once. |
 | `retry_in_seconds` | number | Present only while backed off after a failure. |
 | `failing_for_seconds` | number | Present only while backed off. |
-| `last_error` | string | Present only when `status` indicates a problem. |
+| `last_error` | string | Present only when `status` indicates a problem. If the source raised an unexpected error, its type is added in parentheses, e.g. `Integration Error (KeyError)` - never its text. |
 | *(plugin-specific)* | — | Non-secret scalar config fields (`config_detail_fields()`) and whatever the plugin's own `health_check()` returns are merged in - varies by source type. |
 
 A source not currently active in the orchestrator (disabled, or enabled
@@ -116,7 +118,10 @@ the process is the only way to notice this, since a hung `_run()` thread
 can't report its own hang.
 
 A second daemon thread (`Orchestrator._supervise`), independent of the
-poll loop itself, periodically checks this value. Once it's stale enough
+poll loop itself, periodically checks how long ago the last *successful*
+poll was - or, before the first one, when the loop started - so a first
+poll that hangs and polls that keep failing are both caught. Wake-ups to
+publish finished lookups or deliveries don't count as polls. Once it's stale enough
 (scaled off `poll_interval_seconds`, with a floor), it logs a `CRITICAL`
 line and calls `AlertManager.check_watchdog()` - the same webhook, and the
 same `error_threshold_seconds`/`repeat_interval_seconds`/recovery-reset
