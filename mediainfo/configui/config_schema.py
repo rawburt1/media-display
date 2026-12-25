@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 import pydantic
 
+from mediainfo.config.secrets import is_secret_field
 from mediainfo.imaging.pixoo16 import MODES
 from mediainfo.config import (
     ENRICHER_CONFIG_TYPES,
@@ -42,8 +43,6 @@ from mediainfo.config import (
     OverridesConfig,
     PostersConfig,
 )
-
-_SECRET_HINTS = ("password", "token", "secret", "api_key", "key", "credentials", "pin")
 
 # Filter fields live on _OutputFilterMixin (inherited by every output config).
 # They are handled by a dedicated UI section instead of the auto-generated
@@ -878,11 +877,6 @@ def _field_widget(field_name: str) -> Optional[str]:
     return None
 
 
-def _is_secret(name: str) -> bool:
-    lname = name.lower()
-    return any(hint in lname for hint in _SECRET_HINTS)
-
-
 def _scalar_fields(
     cls: type, category: Optional[str] = None, type_name: Optional[str] = None
 ) -> List[Dict[str, Any]]:
@@ -947,7 +941,7 @@ def _scalar_fields(
             "name": f.name,
             "type": f.type,
             "default": default,
-            "secret": _is_secret(f.name),
+            "secret": is_secret_field(f.name),
             "label": _humanize(f.name),
             "help": _field_help(category, type_name, f.name),
             "essential": f.name in _ESSENTIAL_FIELD_NAMES,

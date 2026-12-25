@@ -24,9 +24,9 @@ from typing import Any
 
 from mediainfo import registries
 from mediainfo.config import Config
+from mediainfo.config.secrets import is_secret_field
 from mediainfo.idle.composite import CompositeIdleWallpaperSource
 from mediainfo.orchestrator import Orchestrator
-from mediainfo.configui.config_schema import _is_secret
 from mediainfo.status import AvailabilityReason, Health, translate_availability
 
 # Bump only for a breaking change to a field documented in
@@ -42,7 +42,7 @@ def config_detail_fields(cfg: Any) -> dict:
         return {}
     detail = {}
     for f in dataclasses.fields(type(cfg)):
-        if f.name == "enabled" or f.type not in ("bool", "int", "str") or _is_secret(f.name):
+        if f.name == "enabled" or f.type not in ("bool", "int", "str") or is_secret_field(f.name):
             continue
         val = getattr(cfg, f.name, None)
         if val not in (None, ""):
