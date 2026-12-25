@@ -259,6 +259,28 @@ def test_apple_tv_drains_pending_tasks_and_can_restart():
         assert loop.is_closed() and not thread.is_alive() and future.cancelled()
 
 
+def test_silent_apple_tv_does_not_hold_up_stop(monkeypatch):
+    monkeypatch.setattr("mediainfo.sources.appletv._GOODBYE_TIMEOUT_SECONDS", 0.05)
+    source = AppleTvSource(AppleTvConfig())
+    closed = []
+
+    async def goodbye():
+        try:
+            await asyncio.sleep(30)  # waits for an answer that never comes
+        finally:
+            closed.append(True)
+
+    source.start()
+    source._atv = Mock()
+    source._atv.close.side_effect = lambda: {asyncio.ensure_future(goodbye())}
+    loop = source._loop
+    started = time.monotonic()
+    source.stop()
+    assert time.monotonic() - started < 3
+    assert closed == [True]
+    assert loop.is_closed()
+
+
 def test_home_assistant_stop_interrupts_reconnect_wait():
     source = HomeAssistantSource(HomeAssistantConfig())
     assert source._thread is None

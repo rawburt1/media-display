@@ -64,6 +64,11 @@ def _map_media_type(media_type: object) -> str:
     return "movie"  # Video / Unknown
 
 
+# Some Apple TVs never answer the goodbye messages. Shutdowns and reloads must
+# not wait long for that; one that does answer does so in milliseconds.
+_GOODBYE_TIMEOUT_SECONDS = 1.0
+
+
 class AppleTvSource(MediaSource):
     config_class = AppleTvConfig
     name = "appletv"
@@ -216,7 +221,10 @@ class AppleTvSource(MediaSource):
             try:
                 closing = self._atv.close()
                 if closing:
-                    await asyncio.wait_for(asyncio.gather(*closing, return_exceptions=True), 5)
+                    # Closes its connections even when cancelled by the timeout.
+                    await asyncio.wait_for(
+                        asyncio.gather(*closing, return_exceptions=True), _GOODBYE_TIMEOUT_SECONDS
+                    )
             except Exception:
                 pass
             self._atv = None
