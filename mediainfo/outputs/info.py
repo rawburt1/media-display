@@ -24,6 +24,7 @@ from mediainfo.models import Artwork, NowPlaying
 from mediainfo.outputs import transitions
 from mediainfo.outputs.base import Output
 from mediainfo.outputs.websocket_push import (
+    PushOrder,
     add_playback_position,
     broadcast,
     register_websocket_route,
@@ -50,6 +51,7 @@ class InfoOutput(Output):
         self._image_path: Optional[Path] = None
         self._clients: set[Any] = set()
         self._clients_lock = threading.Lock()
+        self._push_order = PushOrder()
         # Set by build_http_blueprint() once wiring.py has computed it -
         # baked into the /image/current URL handed to clients, since it's a
         # relative path a browser resolves against the current page.
@@ -60,7 +62,8 @@ class InfoOutput(Output):
             self._now_playing = now_playing
             self._artwork = artwork
             self._image_path = image_path
-        self._push(self._get_payload())
+            version = self._push_order.advance()
+        self._push_version(version)
 
     def on_new_item(self, now_playing: NowPlaying, cache: ImageCache) -> None:
         # Push title/subtitle/summary immediately; the image URL follows in update().
@@ -68,14 +71,16 @@ class InfoOutput(Output):
             self._now_playing = now_playing
             self._artwork = None
             self._image_path = None
-        self._push(self._get_payload())
+            version = self._push_order.advance()
+        self._push_version(version)
 
     def on_idle(self) -> None:
         with self._lock:
             self._now_playing = None
             self._artwork = None
             self._image_path = None
-        self._push({})
+            version = self._push_order.advance()
+        self._push_version(version)
 
     def _get_payload(self) -> dict:
         with self._lock:
@@ -103,6 +108,11 @@ class InfoOutput(Output):
     def _push(self, payload: dict) -> None:
         broadcast(self._clients_lock, self._clients, payload)
 
+    def _push_version(self, version: int) -> None:
+        """Push the current state, unless it has changed since `version`."""
+        payload = self._get_payload()
+        self._push_order.send_if_current(version, lambda: self._push(payload))
+
     def build_http_blueprint(self, url_prefix: str, sock: Optional[Sock] = None) -> Blueprint:
         self._url_prefix = url_prefix
         bp = Blueprint("info", __name__)
@@ -115,6 +125,7 @@ class InfoOutput(Output):
                 self._clients,
                 get_initial_payload=lambda conn: self._get_payload(),
                 bp=bp,
+                order=self._push_order,
             )
 
         @bp.get("/")

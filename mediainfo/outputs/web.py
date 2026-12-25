@@ -49,6 +49,7 @@ from mediainfo.outputs import transitions
 from mediainfo.outputs.base import Output
 from mediainfo.outputs.periodic import PeriodicThread
 from mediainfo.outputs.websocket_push import (
+    PushOrder,
     CLIENTS,
     add_playback_position,
     broadcast,
@@ -258,6 +259,7 @@ class WebOutput(Output):
         self._known_images: Dict[str, Path] = {}
 
         self._clients_lock = threading.Lock()
+        self._push_order = PushOrder()
         self._clients: set[Any] = set()
         self._client_rotation: Dict[Any, _ClientRotation] = {}
         self._pool_urls: Tuple[str, ...] = ()
@@ -291,6 +293,8 @@ class WebOutput(Output):
 
     def stop(self) -> None:
         self._rotation.stop()
+        # A rotation too slow for stop() to wait for must not send its result.
+        self._push_order.advance()
 
     def set_health_provider(self, fn) -> None:
         """Register a callable that returns the health JSON dict for /health."""
@@ -314,6 +318,8 @@ class WebOutput(Output):
                 self._known_images[image_path.stem] = image_path
 
         pool_changed = self._maybe_reset_pool(now_playing)
+        if pool_changed:
+            self._push_order.advance()
         if pool_changed or not self._images_pushed_for_pool:
             self._push_all_personalized()
 
@@ -324,16 +330,18 @@ class WebOutput(Output):
             self._cache = cache
             self._artwork = None
             self._image_path = None
+            version = self._push_order.advance()
         self._maybe_reset_pool(now_playing)
-        self._push(self._get_payload())
+        self._push_version(version)
 
     def on_idle(self) -> None:
         with self._lock:
             self._now_playing = None
             self._artwork = None
             self._image_path = None
+            version = self._push_order.advance()
         self._maybe_reset_pool(None)
-        self._push({})
+        self._push_version(version)
 
     def _get_payload(self) -> dict:
         """The single "global pick" representation - used for the legacy
@@ -471,7 +479,7 @@ class WebOutput(Output):
         with self._clients_lock:
             clients = list(self._client_rotation.keys())
         for conn in clients:
-            self._send_to_one(conn, self._personalized_payload(conn))
+            self._send_personalized(conn)
         self._images_pushed_for_pool = True
 
     def _rotate_and_heartbeat(self) -> None:
@@ -491,7 +499,7 @@ class WebOutput(Output):
                     state.next_due = now + self.rotation_interval_seconds
                     due.append(conn)
         for conn in due:
-            self._send_to_one(conn, self._personalized_payload(conn))
+            self._send_personalized(conn)
 
     def _summarize(self, payload: dict) -> Dict[str, str]:
         """What a /ws client shows (for /clients) - with idle_clock on, the
@@ -507,11 +515,21 @@ class WebOutput(Output):
         with self._clients_lock:
             due = [c for c in self._clients if self._last_sent.get(c, 0.0) <= cutoff]
         for conn in due:
-            self._send_to_one(conn, self._personalized_payload(conn))
+            self._send_personalized(conn)
 
     def _drop_client(self, conn: Any) -> None:
         self._client_rotation.pop(conn, None)
         self._last_sent.pop(conn, None)
+
+    def _send_personalized(self, conn: Any) -> None:
+        version = self._push_order.current()
+        payload = self._personalized_payload(conn)
+        self._push_order.send_if_current(version, lambda: self._send_to_one(conn, payload))
+
+    def _push_version(self, version: int) -> None:
+        """Push the current state, unless it has changed since `version`."""
+        payload = self._get_payload()
+        self._push_order.send_if_current(version, lambda: self._push(payload))
 
     def _send_to_one(self, conn: Any, payload: dict) -> None:
         with self._clients_lock:
@@ -550,6 +568,7 @@ class WebOutput(Output):
                 on_disconnect=self._drop_client,
                 bp=bp,
                 summarize=self._summarize,
+                order=self._push_order,
             )
             for page, label in _CLOCK_LABELS.items():
                 register_websocket_route(

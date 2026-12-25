@@ -197,6 +197,42 @@ class ClientRegistry:
 CLIENTS = ClientRegistry()
 
 
+class PushOrder:
+    """Keeps a payload built from old state from being sent after newer state.
+
+    Building a payload can take seconds (artwork, theme images), and other
+    threads send meanwhile: without this, a slow rotation could put a song
+    back on screen after Hitster-safe had cleared it.
+
+    Whoever changes the state calls advance() together with the change, and
+    then pushes. Everyone reads the version before building a payload, and
+    sends it through send_if_current(). Skipping is safe, since whoever
+    advanced the version pushes the newer state.
+    """
+
+    def __init__(self) -> None:
+        self._version = 0
+        self._version_lock = threading.Lock()
+        # Held while sending, so check and send are one step.
+        self._send_lock = threading.Lock()
+
+    def current(self) -> int:
+        with self._version_lock:
+            return self._version
+
+    def advance(self) -> int:
+        with self._version_lock:
+            self._version += 1
+            return self._version
+
+    def send_if_current(self, version: int, send: Callable[[], Any]) -> bool:
+        with self._send_lock:
+            if version != self.current():
+                return False
+            send()
+            return True
+
+
 def broadcast(
     clients_lock,
     clients: set,
@@ -254,6 +290,7 @@ def register_websocket_route(
     on_disconnect: Optional[Callable[[Any], Any]] = None,
     bp=None,
     summarize: Summarizer = summarize_payload,
+    order: Optional[PushOrder] = None,
 ) -> None:
     """Wire a flask_sock route at `path`: add the connection to `clients`
     (plus an optional `on_connect` hook, run under the same lock
@@ -271,7 +308,11 @@ def register_websocket_route(
 
     Every connection is also listed in CLIENTS (the /clients page), with
     `summarize` turning each payload it's sent into what it shows.
+
+    With `order`, the initial payload is dropped if the state changed while
+    it was built - the connection then gets that change's own push.
     """
+    push_order = order or PushOrder()
     sock.app.config.setdefault("SOCK_SERVER_OPTIONS", {})["ping_interval"] = _PING_INTERVAL_SECONDS
 
     # Unique per path, so one blueprint can hold more than one WebSocket
@@ -294,9 +335,10 @@ def register_websocket_route(
             if on_connect:
                 on_connect(conn)
         try:
+            version = push_order.current()
             initial = get_initial_payload(conn)
-            conn.send(json.dumps(initial))
-            CLIENTS.note_sent(conn, initial)
+            if push_order.send_if_current(version, lambda: conn.send(json.dumps(initial))):
+                CLIENTS.note_sent(conn, initial)
             while True:
                 conn.receive()
         except Exception:

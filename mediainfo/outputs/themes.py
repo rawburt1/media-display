@@ -46,6 +46,7 @@ from mediainfo.outputs import transitions
 from mediainfo.outputs.base import Output
 from mediainfo.outputs.periodic import PeriodicThread
 from mediainfo.outputs.websocket_push import (
+    PushOrder,
     add_playback_position,
     broadcast,
     register_websocket_route,
@@ -204,6 +205,7 @@ class ThemesOutput(Output):
         self._known_images: Dict[str, Path] = {}
         self._clients: set[Any] = set()
         self._clients_lock = threading.Lock()
+        self._push_order = PushOrder()
         # Set by build_http_blueprint() once wiring.py has computed it -
         # baked into every /image/current URL handed to clients (both here
         # and in _prepare_themes()), since it's a relative path a browser
@@ -322,7 +324,8 @@ class ThemesOutput(Output):
             assert self._active_preset is not None
             idx = self._rotation_pool.index(self._active_preset)
             self._active_preset = self._rotation_pool[(idx + 1) % len(self._rotation_pool)]
-        self._push(self._get_payload())
+            version = self._push_order.advance()
+        self._push_version(version)
 
     def _current_preset_name(self) -> Optional[str]:
         """The preset actually governing the payload right now: a
@@ -378,6 +381,7 @@ class ThemesOutput(Output):
             self._artwork = artwork
             self._image_path = stable_path
             self._owned_image_path = stable_path
+            version = self._push_order.advance()
             if old_owned_path != stable_path:
                 # Drop the superseded item's entries (main image plus any
                 # per-theme derivatives) - _prepare_themes() re-registers
@@ -390,7 +394,7 @@ class ThemesOutput(Output):
         # item, never the files we just wrote.
         if old_owned_path != stable_path:
             self._sweep_owned_image_dir(keep_stem=stable_path.stem if stable_path else None)
-        self._push(self._get_payload())
+        self._push_version(version)
 
     def _sweep_owned_image_dir(self, keep_stem: Optional[str]) -> None:
         """Delete everything in _owned_image_dir not belonging to `keep_stem`.
@@ -416,6 +420,8 @@ class ThemesOutput(Output):
     def stop(self) -> None:
         # First, since a rotation reads and writes files in the directory.
         self._rotation.stop()
+        # A rotation too slow for stop() to wait for must not send its result.
+        self._push_order.advance()
         # mkdtemp() gives every process start its own directory - remove it
         # on shutdown so restarts don't leave the previous one behind.
         shutil.rmtree(self._owned_image_dir, ignore_errors=True)
@@ -432,14 +438,16 @@ class ThemesOutput(Output):
             self._cache = cache
             self._artwork = None
             self._image_path = None
-        self._push(self._get_payload())
+            version = self._push_order.advance()
+        self._push_version(version)
 
     def on_idle(self) -> None:
         with self._lock:
             self._now_playing = None
             self._artwork = None
             self._image_path = None
-        self._push({})
+            version = self._push_order.advance()
+        self._push_version(version)
 
     def _get_payload(self) -> dict:
         with self._lock:
@@ -540,6 +548,11 @@ class ThemesOutput(Output):
     def _push(self, payload: dict) -> None:
         broadcast(self._clients_lock, self._clients, payload)
 
+    def _push_version(self, version: int) -> None:
+        """Push the current state, unless it has changed since `version`."""
+        payload = self._get_payload()
+        self._push_order.send_if_current(version, lambda: self._push(payload))
+
     def build_http_blueprint(self, url_prefix: str, sock: Optional[Sock] = None) -> Blueprint:
         self._url_prefix = url_prefix
         bp = Blueprint("themes", __name__)
@@ -552,6 +565,7 @@ class ThemesOutput(Output):
                 self._clients,
                 get_initial_payload=lambda conn: self._get_payload(),
                 bp=bp,
+                order=self._push_order,
             )
 
         @bp.get("/")

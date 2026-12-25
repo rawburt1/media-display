@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   at once when switched off. Displays showing a film are left alone. Songs
   already queued or still being fetched are stopped, `/health` no longer names
   the hidden song, and a switch made during a config reload isn't lost.
+- A song hidden by Hitster-safe mode, or one that has ended, no longer comes back
+  on the web, themes and info pages when a picture change or a new connection
+  was already under way.
 - A media source that raises an unexpected error no longer stops the sources
   after it from being read; it is retried with the usual backoff and shown as
   an error in `/health`.
