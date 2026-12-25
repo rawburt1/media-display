@@ -322,7 +322,7 @@ class Config:
     mediadata: MediaDataConfig = dataclasses.field(default_factory=MediaDataConfig)
 
     @classmethod
-    def load(cls, path: Union[str, Path]) -> "Config":
+    def load(cls, path: Union[str, Path], *, strict_reload: bool = False) -> "Config":
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(
@@ -333,6 +333,12 @@ class Config:
         with path.open("r", encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
 
+        if strict_reload:
+            if not isinstance(raw, dict) or not raw:
+                raise ValueError("Refusing to reload an empty or malformed configuration")
+            for name in raw.get("sources") or {}:
+                if name not in SOURCE_CONFIG_TYPES:
+                    raise ValueError(f"Unknown source plugin: {name}")
         return cls.from_dict(_expand_env_vars(raw))
 
     @classmethod

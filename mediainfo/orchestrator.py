@@ -135,6 +135,7 @@ class Orchestrator:
         self._rotate_now_requested = threading.Event()
         self._stop_event = threading.Event()
         self._wake = threading.Event()
+        self._owned_sources: list[MediaSource] = []
         self._jobs: Optional[EnrichmentJobs] = None
         self._workers: dict[int, OutputWorker] = {}
         self._delivered: SimpleQueue[Delivery] = SimpleQueue()
@@ -226,12 +227,24 @@ class Orchestrator:
         """
         self._rotate_now_requested.set()
 
-    def start(self) -> None:
+    def start(self, *, manage_sources: bool = True) -> None:
+        try:
+            if manage_sources:
+                for source in self.sources:
+                    if hasattr(source, "start"):
+                        self._owned_sources.append(source)
+                        source.start()
+            self._start_workers()
+        except Exception:
+            self.stop()
+            self.join()
+            raise
+
+    def _start_workers(self) -> None:
         self._jobs = EnrichmentJobs(self._artwork, self._wake)
         self._artwork.background = self._jobs.submit
-        self._workers = {
-            i: OutputWorker(i, self._delivered, self._wake) for i in range(len(self.outputs))
-        }
+        for i in range(len(self.outputs)):
+            self._workers[i] = OutputWorker(i, self._delivered, self._wake)
         self._artwork.is_current = self._idle.is_current = lambda i: self._workers[i].current()
         self._artwork.music_hidden = self.get_hitster_safe
         self._thread.start()
@@ -244,12 +257,16 @@ class Orchestrator:
             worker.stop()
 
     def join(self) -> None:
-        self._thread.join()
-        self._watchdog_thread.join()
+        # start() may have failed partway through allocating threads.
+        for thread in (self._thread, self._watchdog_thread):
+            if thread.ident is not None:
+                thread.join()
         if self._jobs is not None:
             self._jobs.close()
         for worker in self._workers.values():
             worker.thread.join()
+        while self._owned_sources:
+            self._owned_sources.pop().stop()
 
     def _run(self) -> None:
         next_poll = 0.0

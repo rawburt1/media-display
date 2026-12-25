@@ -75,6 +75,7 @@ class PlaybackHistory:
         self.max_entries = max_entries
         self.dedupe_window_seconds = dedupe_window_seconds
         self._lock = threading.Lock()
+        self._closed = False
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         with self._lock:
             self._conn.executescript(_SCHEMA)
@@ -167,6 +168,9 @@ class PlaybackHistory:
     def list(self, limit: int = 50) -> List[dict]:
         """Newest first."""
         with self._lock:
+            # An HTTP request may still hold the previous service snapshot.
+            if self._closed:
+                return []
             rows = self._conn.execute(
                 "SELECT id, played_at, source, media_type, title, subtitle, album,"
                 " artwork_url, displays FROM plays ORDER BY played_at DESC, id DESC LIMIT ?",
@@ -190,6 +194,8 @@ class PlaybackHistory:
     def entry_artwork(self, entry_id: int) -> Optional[tuple]:
         """(artwork_url, media_type) for one entry, or None."""
         with self._lock:
+            if self._closed:
+                return None
             row = self._conn.execute(
                 "SELECT artwork_url, media_type FROM plays WHERE id = ?", (entry_id,)
             ).fetchone()
@@ -199,4 +205,5 @@ class PlaybackHistory:
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._conn.close()

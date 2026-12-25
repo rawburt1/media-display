@@ -51,6 +51,12 @@ class MediaSource(ABC):
     # another base-class change.
     capabilities: frozenset = frozenset()
 
+    def start(self) -> None:
+        """Acquire live resources after preparation. Must allow restart after stop."""
+
+    def stop(self) -> None:
+        """Release owned connections and join background workers. Idempotent."""
+
     @abstractmethod
     def get_now_playing(self) -> Optional[NowPlaying]:
         """Return the current snapshot, or None if nothing is active."""
@@ -94,10 +100,10 @@ class MediaSource(ABC):
         button: poll once via the real get_now_playing() - the same call
         the orchestrator itself makes every tick, so there's no separate
         test code path to fall out of sync with real polling. This one
-        implementation covers every source uniformly; a plugin needing
-        extra cleanup around it (e.g. AppleTvSource's background asyncio
-        loop) should override this and delegate back via super()."""
+        implementation runs on a throwaway instance and releases it even
+        if connection setup or polling fails."""
         try:
+            self.start()
             result = self.get_now_playing()
             if self.last_poll_failed:
                 return False, "Could not connect - check host/credentials"
@@ -106,3 +112,5 @@ class MediaSource(ABC):
             return True, "Connected - nothing currently playing"
         except Exception as exc:
             return False, f"Error: {exc}"
+        finally:
+            self.stop()

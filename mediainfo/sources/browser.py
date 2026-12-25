@@ -8,11 +8,6 @@ into, one per active/changed tab. get_now_playing() just reads whatever
 was most recently received, kept in memory - there is no outbound network
 call in this source at all.
 
-Mirrors AppleTvSource in starting its own background work directly in
-__init__ (a thread running the Flask app) rather than via some separate
-lifecycle hook - MediaSource has no start() method, so every source that
-needs a background thread just starts it in its own constructor.
-
 The extension is expected to already have normalized `media_type` to this
 project's vocabulary ("music" | "movie" | "episode") per site, rather than
 this source guessing it from whatever a site's own metadata calls itself -
@@ -27,12 +22,15 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import threading
 import time
 from typing import Optional
 
 from flask import Flask, request
 from flask_sock import Sock
+from simple_websocket import ConnectionClosed
+from werkzeug.serving import ThreadedWSGIServer
 
 from mediainfo.config import BrowserConfig
 from mediainfo.models import Artwork, NowPlaying
@@ -43,6 +41,35 @@ logger = logging.getLogger(__name__)
 # Mirrors every other source: only "playing" entries are ever surfaced -
 # paused/stopped tabs are treated the same as no tab at all (idle).
 _ACTIVE_STATES = {"playing"}
+
+
+class _BrowserServer(ThreadedWSGIServer):
+    # server_close joins the handler threads once their reads have been unblocked.
+    daemon_threads = False
+
+    def __init__(self, host, port, app):
+        self._connections: set[socket.socket] = set()
+        self._lock = threading.Lock()
+        super().__init__(host, port, app)
+
+    def process_request(self, request, client_address):
+        with self._lock:
+            self._connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self._lock:
+            self._connections.discard(request)
+        super().shutdown_request(request)
+
+    def shutdown(self):
+        super().shutdown()
+        with self._lock:
+            for connection in self._connections:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # The peer already disconnected.
 
 
 class BrowserSource(MediaSource):
@@ -58,10 +85,35 @@ class BrowserSource(MediaSource):
         # each fresh event for the same key just replaces its own entry.
         self._entries: dict = {}
         self.app = self._build_app()
-        threading.Thread(target=self._run_server, daemon=True).start()
+        self._server: Optional[_BrowserServer] = None
+        self._thread: Optional[threading.Thread] = None
 
-    def _run_server(self) -> None:
-        self.app.run(host=self.config.host, port=self.config.port, threaded=True)
+    def start(self) -> None:
+        if self._server is not None:
+            return
+        try:
+            server = _BrowserServer(self.config.host, self.config.port, self.app)
+        except SystemExit as exc:
+            # Werkzeug converts bind errors to sys.exit. Let the reload roll back.
+            raise OSError(f"Could not bind browser port {self.config.port}") from exc
+        thread = threading.Thread(
+            target=server.serve_forever, args=(0.05,), daemon=True, name="browser-source"
+        )
+        try:
+            thread.start()
+        except Exception:
+            server.server_close()
+            raise
+        self._server, self._thread = server, thread
+
+    def stop(self) -> None:
+        if self._server is not None and self._thread is not None:
+            self._server.shutdown()
+            self._thread.join()
+            self._server.server_close()
+            self._server = self._thread = None
+            with self._lock:
+                self._entries.clear()
 
     def _build_app(self) -> Flask:
         app = Flask(__name__)
@@ -80,6 +132,8 @@ class BrowserSource(MediaSource):
                     if raw is None:
                         break
                     self._handle_message(raw)
+            except ConnectionClosed:
+                return
             except Exception:
                 logger.exception("Browser source: error handling a WebSocket message")
 

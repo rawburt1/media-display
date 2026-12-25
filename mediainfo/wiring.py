@@ -117,11 +117,15 @@ def instantiate_outputs(
     return outputs
 
 
-def build_sources(config: Config) -> list:
+def build_sources(config: Config, *, reuse: Optional[dict] = None) -> list:
+    """Prepare in priority order, without opening live connections."""
     sources = []
-    for name in config.priority:
+    for name in dict.fromkeys(config.priority):
         source_config = config.sources.get(name)
         if source_config is None or not source_config.enabled:
+            continue
+        if reuse and name in reuse:
+            sources.append(reuse[name])
             continue
         source_cls = registries.get_source_class(name)
         if source_cls is None:
@@ -290,9 +294,11 @@ def start_orchestrator(
     enrichers: Any = _UNSET,
     text_enrichers: Any = _UNSET,
     idle_source: Any = _UNSET,
+    *,
+    start: bool = True,
 ) -> Orchestrator:
     """Build (unless already supplied) every collaborator the Orchestrator
-    needs and start it.
+    needs. Pass start=False to stage the poller until its sources are ready.
 
     sources/enrichers/text_enrichers/idle_source/mediadata_store each
     default to building fresh from *config*, exactly as before this
@@ -332,7 +338,8 @@ def start_orchestrator(
         poster_store=poster_store,
         history=history,
     )
-    orch.start()
+    if start:
+        orch.start()
     return orch
 
 

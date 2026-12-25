@@ -29,6 +29,17 @@ class ChromecastSource(MediaSource):
         self.config = config
         self._casts: dict = {}
 
+    def stop(self) -> None:
+        for ip in list(self._casts):
+            self._disconnect(self._casts.pop(ip))
+
+    @staticmethod
+    def _disconnect(cast) -> None:
+        try:
+            cast.disconnect(timeout=_CONNECT_TIMEOUT_SECONDS)
+        except Exception:
+            logger.warning("Failed to disconnect Chromecast", exc_info=True)
+
     def get_now_playing(self) -> Optional[NowPlaying]:
         self.last_poll_failed = False
         any_reachable = False
@@ -45,6 +56,7 @@ class ChromecastSource(MediaSource):
             except Exception:
                 logger.exception("Chromecast source error for %s", ip)
                 self._casts.pop(ip, None)
+                self._disconnect(cast)
                 continue
 
             if result is not None:
@@ -63,6 +75,8 @@ class ChromecastSource(MediaSource):
             cast = pychromecast.get_chromecast_from_host((ip, 8009, None, None, None))
             cast.wait(timeout=_CONNECT_TIMEOUT_SECONDS)
         except Exception:
+            if cast is not None:
+                self._disconnect(cast)
             logger.debug("Chromecast at %s unreachable", ip)
             return None
 

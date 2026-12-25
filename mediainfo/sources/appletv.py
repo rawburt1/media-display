@@ -19,7 +19,7 @@ import logging
 import tempfile
 import threading
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 import pyatv
 
@@ -71,13 +71,42 @@ class AppleTvSource(MediaSource):
     def __init__(self, config: AppleTvConfig):
         self._config = config
         self._atv: Optional[pyatv.interface.AppleTV] = None
-        self._loop = asyncio.new_event_loop()
-        _ART_DIR.mkdir(exist_ok=True)
-        threading.Thread(target=self._loop.run_forever, daemon=True, name="pyatv-loop").start()
+        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
 
-    # ------------------------------------------------------------------
-    # Public interface
-    # ------------------------------------------------------------------
+    @property
+    def _loop(self) -> asyncio.AbstractEventLoop:
+        if self._event_loop is None or self._event_loop.is_closed():
+            self._event_loop = asyncio.new_event_loop()
+        return self._event_loop
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        _ART_DIR.mkdir(exist_ok=True)
+        loop = self._loop
+        self._thread = threading.Thread(target=loop.run_forever, daemon=True, name="pyatv-loop")
+        self._thread.start()
+
+    def stop(self) -> None:
+        loop = self._event_loop
+        if loop is None or loop.is_closed():
+            return
+        loop.call_soon_threadsafe(loop.stop)
+        if self._thread is not None and self._thread.ident is not None:
+            self._thread.join()
+        self._thread = None
+        try:
+            loop.run_until_complete(self._disconnect())
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.run_until_complete(loop.shutdown_default_executor())
+        finally:
+            loop.close()
 
     def get_now_playing(self) -> Optional[NowPlaying]:
         self.last_poll_failed = False
@@ -85,23 +114,10 @@ class AppleTvSource(MediaSource):
         try:
             return future.result(timeout=15)
         except Exception:
+            future.cancel()
             self.log_poll_error(logger, "Apple TV source error")
             self.last_poll_failed = True
             return None
-
-    def test_connection(self) -> Tuple[bool, str]:
-        """Same connectivity check as every other source (see
-        MediaSource.test_connection), plus stopping this instance's
-        background asyncio loop thread afterwards - a throwaway instance
-        built just for a "test connection" click shouldn't leak one every
-        time the button is clicked."""
-        try:
-            return super().test_connection()
-        finally:
-            try:
-                self._loop.call_soon_threadsafe(self._loop.stop)
-            except Exception:
-                pass
 
     def health_check(self) -> Optional[dict]:
         return {"connected": self._atv is not None}
@@ -198,7 +214,9 @@ class AppleTvSource(MediaSource):
     async def _disconnect(self) -> None:
         if self._atv is not None:
             try:
-                self._atv.close()
+                closing = self._atv.close()
+                if closing:
+                    await asyncio.wait_for(asyncio.gather(*closing, return_exceptions=True), 5)
             except Exception:
                 pass
             self._atv = None
