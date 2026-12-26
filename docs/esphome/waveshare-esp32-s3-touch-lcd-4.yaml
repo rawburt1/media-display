@@ -31,15 +31,33 @@
 substitutions:
   name: album-art-display
   media_display: "http://192.168.1.10:8090/esp_display"
+  # Panel tuning, tested on a rev 4.0 board. Change one at a time.
+  pclk_frequency: "16MHz"   # Waveshare's own value (about 60 pictures/s); ESPHome's 12MHz preset gave rolling bands
+  pclk_inverted: "false"    # Waveshare's own value
+  backlight: "100%"         # below 100% the backlight is pulsed, which can show as rolling bands
+  test_card: "false"        # "true" = built-in test picture instead of artwork
 
 esphome:
   name: ${name}
   friendly_name: Album art display
   on_boot:
-    priority: -100
-    then:
-      - switch.turn_off: buzzer
-      - light.turn_off: display_backlight
+    # Same reset as Waveshare's own code: hold panel (pin 3) and touch (pin 1)
+    # in reset for 200 ms, release, wait 200 ms. Buzzer (pin 6) stays off.
+    # Runs after the IO expander is set up and before the panel is.
+    - priority: 800
+      then:
+        - lambda: |-
+            const uint8_t in_reset[2] = {0x03, 0xB5};
+            const uint8_t released[2] = {0x03, 0xBF};
+            auto e1 = id(bus_a).write(0x24, in_reset, 2);
+            delay(200);
+            auto e2 = id(bus_a).write(0x24, released, 2);
+            delay(200);
+            ESP_LOGI("panel_reset", "reset done (%d, %d), 0 = ok", (int) e1, (int) e2);
+    - priority: -100
+      then:
+        - switch.turn_off: buzzer
+        - light.turn_off: display_backlight
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -56,7 +74,7 @@ psram:
   speed: 80MHz
 
 logger:
-  level: INFO
+  level: INFO   # DEBUG also shows the panel settings in the log
 
 wifi:
   ssid: !secret wifi_ssid
@@ -133,8 +151,9 @@ http_request:
   timeout: 5s
   verify_ssl: false  # plain http on the home network
 
-online_image:
-  - id: album_art
+image:
+  - platform: online_image
+    id: album_art
     url: "${media_display}/image.jpg"
     format: JPEG
     type: RGB565
@@ -144,7 +163,7 @@ online_image:
       - component.update: lcd_display
       - light.turn_on:
           id: display_backlight
-          brightness: 80%
+          brightness: ${backlight}
     on_error:
       - logger.log: "Album art download failed, retrying on next poll"
       - lambda: 'id(shown_version) = "";'
@@ -190,12 +209,53 @@ interval:
 
 display:
   - platform: mipi_rgb
+    # After the reset in on_boot (800), before everything else.
+    setup_priority: 750
+    data_rate: 1MHz   # slower than the preset's 2MHz, for safe init commands
     model: WAVESHARE-4-480X480
     id: lcd_display
     pixel_mode: 18bit
+    pclk_frequency: ${pclk_frequency}
+    pclk_inverted: ${pclk_inverted}
+    show_test_card: ${test_card}
     reset_pin:
       waveshare_io_ch32v003: wave_io_hub
       number: 3
+    # Waveshare's full init sequence for rev 4.0; ESPHome's preset is
+    # unreliable on this revision. Sent after the preset, so it wins.
+    init_sequence:
+      - [0x11, 0x00]
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x10]
+      - [0xC0, 0x3B, 0x00]
+      - [0xC1, 0x0D, 0x02]
+      - [0xC2, 0x21, 0x08]
+      - [0xCD, 0x08]
+      - [0xB0, 0x00, 0x11, 0x18, 0x0E, 0x11, 0x06, 0x07, 0x08, 0x07, 0x22, 0x04, 0x12, 0x0F, 0xAA, 0x31, 0x18]
+      - [0xB1, 0x00, 0x11, 0x19, 0x0E, 0x12, 0x07, 0x08, 0x08, 0x08, 0x22, 0x04, 0x11, 0x11, 0xA9, 0x32, 0x18]
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x11]
+      - [0xB0, 0x60]
+      - [0xB1, 0x30]
+      - [0xB2, 0x87]
+      - [0xB3, 0x80]
+      - [0xB5, 0x49]
+      - [0xB7, 0x85]
+      - [0xB8, 0x21]
+      - [0xC1, 0x78]
+      - [0xC2, 0x78]
+      - delay 20ms
+      - [0xE0, 0x00, 0x1B, 0x02]
+      - [0xE1, 0x08, 0xA0, 0x00, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x44, 0x44]
+      - [0xE2, 0x11, 0x11, 0x44, 0x44, 0xED, 0xA0, 0x00, 0x00, 0xEC, 0xA0, 0x00, 0x00]
+      - [0xE3, 0x00, 0x00, 0x11, 0x11]
+      - [0xE4, 0x44, 0x44]
+      - [0xE5, 0x0A, 0xE9, 0xD8, 0xA0, 0x0C, 0xEB, 0xD8, 0xA0, 0x0E, 0xED, 0xD8, 0xA0, 0x10, 0xEF, 0xD8, 0xA0]
+      - [0xE6, 0x00, 0x00, 0x11, 0x11]
+      - [0xE7, 0x44, 0x44]
+      - [0xE8, 0x09, 0xE8, 0xD8, 0xA0, 0x0B, 0xEA, 0xD8, 0xA0, 0x0D, 0xEC, 0xD8, 0xA0, 0x0F, 0xEE, 0xD8, 0xA0]
+      - [0xEB, 0x02, 0x00, 0xE4, 0xE4, 0x88, 0x00, 0x40]
+      - [0xEC, 0x3C, 0x00]
+      - [0xED, 0xAB, 0x89, 0x76, 0x54, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x20, 0x45, 0x67, 0x98, 0xBA]
+      - [0xFF, 0x77, 0x01, 0x00, 0x00, 0x00]
     update_interval: never
     auto_clear_enabled: true
     lambda: |-
