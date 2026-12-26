@@ -102,6 +102,7 @@ from mediainfo.configui.ui_builder import (
     build_dashboard,
     build_pipeline,
 )
+from mediainfo.validation import output_address_error
 from mediainfo.web_auth import is_loopback_address
 
 logger = logging.getLogger(__name__)
@@ -654,7 +655,9 @@ class ConfigUiOutput(Output):
                 "restart_required": self._restart_required,
             }
             try:
-                Config.load(self.config_path)
+                address_error = output_address_error(Config.load(self.config_path))
+                if address_error:
+                    raise ValueError(address_error)
             except Exception as exc:
                 # Backup was valid when captured, but schema/plugins may have
                 # moved on since - warn, don't block: this route exists for

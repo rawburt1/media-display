@@ -181,6 +181,12 @@ class Output(ABC):
         isn't solved yet. Default: do nothing.
         """
 
+    @classmethod
+    def serves_http_with(cls, config: Any) -> bool:
+        """For Flask-based outputs: whether an instance with this config
+        serves anything, and so needs an address of its own."""
+        return True
+
     def build_http_blueprint(
         self, url_prefix: str, sock: Optional[Sock] = None
     ) -> Optional[Blueprint]:

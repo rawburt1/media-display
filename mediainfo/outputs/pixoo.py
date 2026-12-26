@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Callable, Hashable
+from typing import Any, Callable, Hashable
 
 import requests
 from flask import Blueprint, Response
@@ -166,6 +166,10 @@ class PixooOutput(Output):
     # bio photo (Wikipedia, Last.fm) worth showing — only show album art.
     music_album_art_only = True
 
+    @classmethod
+    def serves_http_with(cls, config: Any) -> bool:
+        return bool(config.server_host) and config.size >= 64
+
     def __init__(self, config: PixooConfig, cache: ImageCache, http_port: int = 8090):
         self.config = config
         self.cache = cache
@@ -174,7 +178,7 @@ class PixooOutput(Output):
         self.http_port = http_port
         # Animations go to the Pixoo64 as a GIF it fetches from the shared
         # HTTP server - only with server_host set (see _play_gif).
-        self.serves_http = bool(config.server_host) and config.size >= 64
+        self.serves_http = self.serves_http_with(config)
         self._url_prefix = ""
         self._gifs: dict[str, bytes] = {}
         self._gifs_lock = threading.Lock()

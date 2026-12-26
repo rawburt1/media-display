@@ -2731,3 +2731,49 @@ def test_clients_api_empty_when_nothing_connected(config_path, monkeypatch):
     monkeypatch.setattr(configui_output, "CLIENTS", ClientRegistry())
     data = _client(_output(config_path)).get("/api/clients").get_json()
     assert data["clients"] == []
+
+
+# ---------------------------------------------------------------------------
+# Displays that would get no web address of their own
+# ---------------------------------------------------------------------------
+
+_UNNAMED = "outputs:\n  esp_display:\n  - enabled: true\n  - enabled: true\n"
+
+
+def test_save_form_rejects_second_web_display_without_a_name(config_path):
+    # Saving this used to stop the whole program from starting.
+    client = _client(_output(config_path))
+    before = config_path.read_text()
+    displays = [{"enabled": True}, {"enabled": True}]
+    resp = client.post(
+        "/api/config/form", json={"values": {}, "outputs": {"esp_display": displays}}
+    )
+    assert resp.status_code == 400
+    assert "needs a name" in resp.get_json()["error"]
+    assert config_path.read_text() == before
+
+    displays[1]["label"] = "esp2"
+    resp = client.post(
+        "/api/config/form", json={"values": {}, "outputs": {"esp_display": displays}}
+    )
+    assert resp.status_code == 200
+    assert Config.load(config_path).outputs["esp_display"][1].label == "esp2"
+
+
+def test_save_raw_rejects_second_web_display_without_a_name(config_path):
+    before = config_path.read_text()
+    resp = _client(_output(config_path)).post("/api/config/raw", json={"yaml": _UNNAMED})
+    assert resp.status_code == 400
+    assert "needs a name" in resp.get_json()["error"]
+    assert config_path.read_text() == before
+
+
+def test_restore_backup_warns_about_second_web_display_without_a_name(config_path):
+    good = config_path.read_text()
+    config_path.write_text(_UNNAMED)
+    client = _client(_output(config_path))
+    assert client.post("/api/config/raw", json={"yaml": good}).status_code == 200
+    filename = client.get("/api/config/backups").get_json()["backups"][0]["filename"]
+    data = client.post("/api/config/backups/restore", json={"filename": filename}).get_json()
+    assert data["ok"] is True
+    assert "needs a name" in data["warning"]

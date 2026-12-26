@@ -471,3 +471,27 @@ def test_quiz_for_host_and_players(page, quiz_app, tmp_path):  # noqa: F811
     finally:
         host.close()
         players.close()
+
+
+def test_adding_a_second_esp32_display_asks_for_a_name(page, scratch_config_path):  # noqa: F811
+    before = scratch_config_path.read_text()
+    open_ui(page, "component/outputs.esp_display")
+    assert page.locator("#instance-name").count() == 0
+    page.locator("input[type=checkbox]").first.evaluate("el => el.checked || el.click()")
+    page.evaluate("detailOutputsWorking[0].enabled = true")
+    page.click("text=+ Add another")
+    page.evaluate("detailOutputsWorking[1].enabled = true")
+
+    page.click("#section-component button:has-text('Save')", force=True)
+    page.wait_for_selector("text=needs a name", timeout=5000)
+    assert scratch_config_path.read_text() == before
+    # The refused save is a 400, which the browser logs by itself.
+    page.console_errors[:] = [e for e in page.console_errors if "400" not in e]
+
+    page.fill("#instance-name", "esp2")
+    assert page.inner_text("#instance-tab-1") == "esp2"
+    page.click("#section-component button:has-text('Save')", force=True)
+    page.wait_for_timeout(800)
+    saved = Config.load(scratch_config_path).outputs["esp_display"]
+    assert [d.label for d in saved] == ["", "esp2"]
+    assert page.console_errors == [], json.dumps(page.console_errors)

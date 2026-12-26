@@ -21,6 +21,7 @@ from mediainfo.config import OUTPUT_CONFIG_TYPES, Config
 from mediainfo.config.migrations import split_pixoo16
 from mediainfo.config_backup import backup_config_file, list_backups, restore_backup
 from mediainfo.config_error_translator import friendly_config_error
+from mediainfo.validation import output_address_error
 from mediainfo.web_auth import hash_password
 from mediainfo.configui.config_schema import (
     _FLAT_SECTIONS,
@@ -237,10 +238,14 @@ class ConfigStore:
             _clean_output_filter_defaults(data)
 
             try:
-                Config.from_dict(data)
+                config = Config.from_dict(data)
             except Exception as exc:
                 logger.warning("Rejected config form save: %s", exc)
                 return friendly_config_error(exc), False, frozenset()
+            address_error = output_address_error(config)
+            if address_error:
+                logger.warning("Rejected config form save: %s", address_error)
+                return address_error, False, frozenset()
 
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
             backup_config_file(self.config_path)
@@ -345,10 +350,14 @@ class ConfigStore:
         """Returns (error_message, restart_required, changed_output_types)."""
         try:
             parsed = _yaml.load(raw_yaml) or {}
-            Config.from_dict(parsed)
+            config = Config.from_dict(parsed)
         except Exception as exc:
             logger.warning("Rejected raw config save: %s", exc)
             return friendly_config_error(exc), False, frozenset()
+        address_error = output_address_error(config)
+        if address_error:
+            logger.warning("Rejected raw config save: %s", address_error)
+            return address_error, False, frozenset()
 
         with self._lock:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+from typing import Any, Optional
 
 from mediainfo.config import Config
 
@@ -38,6 +39,43 @@ _REQUIRED_CREDENTIAL_FIELDS: dict[tuple, list] = {
     ("idle", "unsplash"): ["access_key"],
     ("idle", "lastfm"): ["api_key"],
 }
+
+
+def output_address_error(config: Config) -> Optional[str]:
+    """Why the enabled outputs that serve web pages can't each get an address
+    of their own, or None if they can. The address comes from the type and,
+    from the second instance on, its label (wiring._compute_url_mount()) -
+    without one the program can't start at all, so the config UI must refuse
+    to save such a config.
+    """
+    from mediainfo import registries
+    from mediainfo.outputs.base import Output
+
+    for name, instances in config.outputs.items():
+        enabled = [c for c in instances if c.enabled]
+        if len(enabled) < 2:
+            continue
+        cls: Any = registries.get_output_class(name)
+        if cls is None or cls.build_http_blueprint is Output.build_http_blueprint:
+            continue
+        seen: set[str] = set()
+        for number, instance in enumerate(enabled, 1):
+            if number == 1 or not cls.serves_http_with(instance):
+                continue
+            label = instance.label
+            if not label:
+                return (
+                    f"outputs.{name}: display {number} of {len(enabled)} needs a name (label). "
+                    f"The name becomes part of its web address, so every display after the "
+                    f"first must have one, e.g. bedroom."
+                )
+            if label in seen:
+                return (
+                    f"outputs.{name}: two displays are both named {label!r}. The name becomes "
+                    f"part of the web address, so give each its own."
+                )
+            seen.add(label)
+    return None
 
 
 def validate_config(config: Config) -> None:

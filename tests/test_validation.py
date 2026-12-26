@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 from unittest.mock import MagicMock
 
-from mediainfo.validation import validate_config
+import pytest
+
+from mediainfo.config import Config
+from mediainfo.validation import output_address_error, validate_config
 
 
 def test_validate_config_warns_when_enabled_source_missing_from_priority(caplog):
@@ -185,3 +188,32 @@ def test_validate_config_silent_when_env_var_is_expanded(caplog):
         validate_config(cfg)
 
     assert not any("${" in r.message for r in caplog.records)
+
+
+def _outputs(**outputs):
+    return Config.from_dict({"outputs": outputs})
+
+
+@pytest.mark.parametrize(
+    "outputs, problem",
+    [
+        ({"esp_display": [{"enabled": True}]}, None),
+        ({"esp_display": [{"enabled": True}, {"enabled": True}]}, "needs a name"),
+        ({"esp_display": [{"enabled": True}, {"enabled": True, "label": "esp2"}]}, None),
+        ({"esp_display": [{"enabled": True}, {"enabled": False}]}, None),
+        # Only the ones after the first use their name in the address.
+        ({"esp_display": [{"enabled": False}, {"enabled": True}]}, None),
+        (
+            {"esp_display": [{"enabled": True}] + [{"enabled": True, "label": "a"}] * 2},
+            "both named 'a'",
+        ),
+        # No web address of their own.
+        ({"ulanzi": [{"enabled": True}, {"enabled": True}]}, None),
+        ({"pixoo": [{"enabled": True}, {"enabled": True}]}, None),
+        # The Pixoo64 has one once server_host is set.
+        ({"pixoo": [{"enabled": True, "server_host": "10.0.0.1"}] * 2}, "needs a name"),
+    ],
+)
+def test_output_address_error(outputs, problem):
+    error = output_address_error(_outputs(**outputs))
+    assert error is None if problem is None else problem in error

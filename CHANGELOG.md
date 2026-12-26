@@ -31,6 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `/health` as `outputs[].diagnostics`.
 
 ### Fixed
+- The config UI refuses to save a second display of a type with its own web
+  address (such as the ESP32 display) without a name, or with the same name as
+  another. Saving one used to stop the whole program from starting. The page
+  now has a Name field for it, which was missing.
 - The ESPHome config for the Waveshare ESP32-S3-Touch-LCD-4 (rev 4.0) showed
   wrong colors and rolling bands: it now resets the panel the way Waveshare
   does, sends their full init sequence and runs the pixel clock at 16 MHz. It

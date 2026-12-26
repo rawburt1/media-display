@@ -1241,16 +1241,38 @@ function selectOutputInstance(idx) {
   renderComponentDetailBody();
 }
 
+// The instance's `label`. Shown once there are several: that is when it
+// matters, both to tell them apart and for the web address of those that
+// have one (the server refuses to save such a display without a name).
+function renderInstanceName() {
+  var label = detailOutputsWorking[detailInstanceIndex].label || '';
+  return '<div class="field" style="margin-top:10px;">'
+    + '<label for="instance-name">Name</label>'
+    + '<input type="text" id="instance-name" value="' + esc(label) + '" placeholder="e.g. bedroom" oninput="setInstanceName(this.value)">'
+    + '<div class="field-help">Tells your displays apart. For displays that open a web address, '
+    + 'such as an ESP32 display, every one after the first needs a name, and it becomes part of that address. '
+    + 'Letters a-z and digits work best.</div></div>';
+}
+
+function setInstanceName(value) {
+  detailOutputsWorking[detailInstanceIndex].label = value.trim();
+  hasUnsavedComponentEdits = true;
+  // Only the tab's text: drawing everything again would lose the cursor.
+  document.getElementById('instance-tab-' + detailInstanceIndex).textContent =
+    value.trim() || ('Instance #' + (detailInstanceIndex + 1));
+}
+
 function renderInstancePicker(c) {
   var tabs = detailOutputsWorking.map(function(inst, i) {
     var label = inst.label || ('Instance #' + (i + 1));
-    return '<button type="button" class="btn small ' + (i === detailInstanceIndex ? '' : 'secondary') + '" '
+    return '<button type="button" id="instance-tab-' + i + '" class="btn small ' + (i === detailInstanceIndex ? '' : 'secondary') + '" '
       + 'onclick="selectOutputInstance(' + i + ')">' + esc(label) + '</button>';
   }).join('');
   return '<div class="card" style="margin-top:14px;">'
     + '<div class="row-inline">' + tabs
     + '<button type="button" class="btn secondary small" onclick="addOutputInstance()">+ Add another</button>'
     + '</div>'
+    + (detailOutputsWorking.length > 1 ? renderInstanceName() : '')
     + '<div class="action-row" style="margin-top:10px;">'
     + '<button type="button" class="btn secondary" onclick="duplicateOutputInstance()">Duplicate this instance</button>'
     + (detailOutputsWorking.length > 1
