@@ -1,5 +1,6 @@
 """Tests for the ESP32 display output (pre-sized baseline JPEG for ESPHome)."""
 
+import datetime
 import io
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from PIL import Image
 
 from mediainfo.config import EspDisplayConfig
 from mediainfo.models import Artwork, NowPlaying
+from mediainfo.outputs import esp_display
 from mediainfo.outputs.esp_display import EspDisplayOutput, render_for_panel
 
 _MUSIC = NowPlaying(
@@ -223,3 +225,99 @@ def test_keep_first_image_keeps_the_tracks_first_cover(tmp_path):
     output.on_idle()
     output.update(next_track, _ART, _img(tmp_path, "c.jpg", color=(0, 200, 0)))
     assert output.snapshot()[0] not in ("idle", second)
+
+
+def _at(monkeypatch, hour, minute):
+    now = datetime.datetime(2026, 1, 1, hour, minute)
+    monkeypatch.setattr(esp_display, "_now", lambda: now)
+
+
+def test_idle_clock_is_off_by_default():
+    assert EspDisplayConfig().idle_clock is False
+
+
+def test_idle_clock_shows_while_nothing_plays(monkeypatch):
+    _at(monkeypatch, 14, 25)
+    client = _client(_output(idle_clock=True))
+    version = client.get("/esp_display/state").get_data(as_text=True)
+    assert version != "idle"
+    resp = client.get("/esp_display/image.jpg")
+    assert resp.status_code == 200
+    assert not _is_progressive(resp.data)
+    with Image.open(io.BytesIO(resp.data)) as im:
+        assert im.size == (480, 480)
+        assert im.convert("L").getextrema()[1] > 150
+    data = client.get("/esp_display/api/state").get_json()
+    assert (data["state"], data["title"], data["version"]) == ("clock", "", version)
+    assert "word clock" in client.get("/esp_display/").get_data(as_text=True)
+
+
+def test_idle_clock_changes_with_the_minute_only(monkeypatch):
+    output = _output(idle_clock=True)
+    _at(monkeypatch, 9, 25)
+    first = output.snapshot()
+    with monkeypatch.context() as m:
+        # Nothing new to read: not drawn again.
+        m.setattr(esp_display, "render_clock", None)
+        assert output.snapshot() == first
+    _at(monkeypatch, 9, 26)
+    assert output.snapshot()[0] != first[0]
+
+
+def test_artwork_replaces_the_clock_and_idle_brings_it_back(tmp_path, monkeypatch):
+    _at(monkeypatch, 9, 25)
+    output = _output(idle_clock=True)
+    clock = output.snapshot()[0]
+    output.update(_MUSIC, _ART, _img(tmp_path))
+    assert output.snapshot()[0] != clock
+    assert _client(output).get("/esp_display/api/state").get_json()["state"] == "playing"
+    output.on_idle()
+    assert output.snapshot()[0] == clock
+
+
+def test_idle_clock_goes_before_wallpapers(tmp_path, monkeypatch):
+    _at(monkeypatch, 9, 25)
+    output = _output(idle_clock=True, show_idle_images=True)
+    clock = output.snapshot()[0]
+    output.update(_IDLE, _ART, _img(tmp_path, "wall.png"))
+    assert output.snapshot()[0] == clock
+
+
+def test_idle_clock_is_dark_outside_active_hours(monkeypatch):
+    output = _output(idle_clock=True, active_hours="06:00-23:00")
+    client = _client(output)
+    outside = []
+    monkeypatch.setattr(esp_display, "outside_active_hours", lambda config: bool(outside))
+    assert client.get("/esp_display/state").get_data(as_text=True) != "idle"
+    outside.append(True)
+    assert client.get("/esp_display/state").get_data(as_text=True) == "idle"
+    assert client.get("/esp_display/image.jpg").status_code == 404
+
+
+def test_idle_clock_settings_change_the_picture(monkeypatch):
+    _at(monkeypatch, 15, 40)
+    looks = [
+        {},
+        {"idle_clock_theme": "neon"},
+        {"idle_clock_12h": True},
+        {"idle_clock_12h": True, "idle_clock_phrase": "halv"},
+        {"idle_clock_header_case": "sentence"},
+        {"idle_clock_time_case": "sentence"},
+    ]
+    versions = {_output(idle_clock=True, **look).snapshot()[0] for look in looks}
+    assert len(versions) == len(looks)
+
+
+def test_unknown_clock_settings_fall_back(monkeypatch, caplog):
+    _at(monkeypatch, 15, 40)
+    output = _output(idle_clock=True, idle_clock_theme="disco", idle_clock_phrase="x")
+    assert output.snapshot()[0] == _output(idle_clock=True).snapshot()[0]
+    assert "idle_clock_theme" in caplog.text and "idle_clock_phrase" in caplog.text
+
+
+@pytest.mark.parametrize("size", [(16, 16), (100, 60), (320, 240), (480, 480), (800, 480)])
+def test_idle_clock_fits_any_panel(size, monkeypatch):
+    _at(monkeypatch, 23, 57)
+    jpeg = _output(idle_clock=True, width=size[0], height=size[1]).snapshot()[1]
+    with Image.open(io.BytesIO(jpeg)) as im:
+        assert im.size == size

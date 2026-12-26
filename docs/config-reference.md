@@ -380,6 +380,7 @@ This web page - lets you edit configuration and check status from a browser.
 |---|---|---|---|---|---|
 | `enabled` | bool | `False` |  |  | Turn this on to start using it. |
 | `ui` | str | `'form'` |  |  | One of: form, dashboard. |
+| `quiz_password` | str | `` |  | ✓ |  |
 
 ### Outputs → ESP32 display
 
@@ -394,6 +395,12 @@ Serves the current album art pre-sized for a small ESP32 screen (e.g. Waveshare 
 | `jpeg_quality` | int | `85` |  |  | JPEG quality from 1 to 95. Lower gives smaller files that load faster on the display. |
 | `show_idle_images` | bool | `False` |  |  | Show idle wallpapers while nothing plays. Leave off to let the display switch its backlight off instead. |
 | `keep_first_image` | bool | `False` |  |  | Keep the first cover shown for a track (usually the speaker's own, e.g. Sonos') until the track changes, instead of switching to a cover found online and rotating between images. |
+| `idle_clock` | bool | `False` |  |  | Show a Swedish word clock ("klockan är fem i halv tre") while nothing is playing, instead of a dark screen or idle wallpapers. To turn it off at night, set the hours this display is active. |
+| `idle_clock_theme` | str | `'plain'` |  |  | "plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall. One of: plain, neon. |
+| `idle_clock_12h` | bool | `False` |  |  | Use a 12-hour clock: the afternoon reads the classic way too ("fem i halv tre" at 14:25) instead of digitally ("fjorton tjugofem"). |
+| `idle_clock_phrase` | str | `'tjugo'` |  |  | "tjugo" says "tjugo över tre" / "tjugo i fyra" at :20 and :40; "halv" says "tio i halv fyra" / "tio över halv fyra". One of: tjugo, halv. |
+| `idle_clock_header_case` | str | `'upper'` |  |  | How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är"). One of: upper, sentence. |
+| `idle_clock_time_case` | str | `'upper'` |  |  | How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre"). One of: upper, sentence. |
 
 ### Outputs → RSS/Atom feed
 

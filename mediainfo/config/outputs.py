@@ -388,6 +388,15 @@ class EspDisplayConfig(_OutputFilterMixin):
     # cover, e.g. Sonos') until the track changes: no switch to a cover
     # found by the artwork lookups, and no rotation between images.
     keep_first_image: bool = False
+    # Show the Swedish word clock while nothing is playing, instead of a dark
+    # screen or idle wallpapers. Dark outside active_hours. The other
+    # idle_clock_* settings mean the same as on PixooConfig.
+    idle_clock: bool = False
+    idle_clock_theme: str = "plain"
+    idle_clock_12h: bool = False
+    idle_clock_phrase: str = "tjugo"
+    idle_clock_header_case: str = "upper"
+    idle_clock_time_case: str = "upper"
     transforms: list = dataclasses.field(default_factory=list)
 
 

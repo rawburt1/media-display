@@ -16,7 +16,8 @@ Endpoints served under this output's mount path (/esp_display by default):
   /state       - text/plain: "idle", or a short version token that changes
                  whenever the image does
   /api/state   - JSON: {"state", "version", "title", "artist", "album",
-                 "source", "media_type"}
+                 "source", "media_type"}; state is "playing", "idle", or
+                 "clock" while the idle word clock is showing
   /image.jpg   - the current image (baseline JPEG, width x height); 404
                  while idle
   /            - a small status page with a preview and the URLs above
@@ -24,6 +25,7 @@ Endpoints served under this output's mount path (/esp_display by default):
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import io
 import logging
@@ -36,14 +38,45 @@ from PIL import Image, ImageOps
 
 from mediainfo.config import EspDisplayConfig
 from mediainfo.display_modes import TEXT
-from mediainfo.imaging import text_panel
+from mediainfo.imaging import text_panel, word_clock
 from mediainfo.models import Artwork, NowPlaying
 from mediainfo.imaging.transforms import parse_pipeline
+from mediainfo.output_filter import outside_active_hours
 from mediainfo.outputs.base import Output
 
 logger = logging.getLogger(__name__)
 
 IDLE_STATE = "idle"
+
+# The word clock is drawn for a 64x64 LED matrix, so it is drawn about that
+# small here too and enlarged by a whole factor to keep its pixels even.
+_CLOCK_MIN_SIZE = 64
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now()
+
+
+def render_clock(
+    reading: word_clock.Reading,
+    width: int,
+    height: int,
+    theme: str,
+    header_case: str,
+    time_case: str,
+) -> Image.Image:
+    """The word clock as large as fits, centered on a width x height panel."""
+    side = min(width, height)
+    scale = max(1, side // _CLOCK_MIN_SIZE)
+    small = max(_CLOCK_MIN_SIZE, side // scale)
+    clock = word_clock.render(reading, small, theme, header_case, time_case)
+    if small > side:
+        clock = clock.resize((side, side), Image.Resampling.LANCZOS)
+    else:
+        clock = clock.resize((small * scale, small * scale), Image.Resampling.NEAREST)
+    panel = Image.new("RGB", (width, height))
+    panel.paste(clock, ((width - clock.width) // 2, (height - clock.height) // 2))
+    return panel
 
 
 def render_for_panel(image_path: Path, width: int, height: int, fit: str, quality: int) -> bytes:
@@ -75,6 +108,10 @@ def _baseline_jpeg(img: Image.Image, quality: int) -> bytes:
     return buf.getvalue()
 
 
+def _version_of(jpeg: bytes) -> str:
+    return hashlib.sha1(jpeg).hexdigest()[:12]
+
+
 class EspDisplayOutput(Output):
     name = "esp_display"
     clear_missing_artwork = True
@@ -96,14 +133,35 @@ class EspDisplayOutput(Output):
         # Whether _jpeg is show_item()'s text rather than artwork.
         self._shows_text = False
         self._url_prefix = ""
+        self._clock_theme = self._checked("idle_clock_theme", word_clock.THEMES)
+        self._clock_phrase = self._checked("idle_clock_phrase", word_clock.PHRASES)
+        self._header_case = self._checked("idle_clock_header_case", word_clock.CASES)
+        self._time_case = self._checked("idle_clock_time_case", word_clock.CASES)
+        # The last drawn clock: what it reads, its version and its JPEG.
+        self._clock: Optional[tuple[word_clock.Reading, str, bytes]] = None
+
+    def _checked(self, field: str, choices: tuple[str, ...]) -> str:
+        value = getattr(self.config, field)
+        if value in choices:
+            return value
+        logger.warning(
+            "outputs.esp_display.%s %r is not one of %s - using %r",
+            field,
+            value,
+            ", ".join(choices),
+            choices[0],
+        )
+        return choices[0]
 
     # -- orchestrator hooks -----------------------------------------------
 
     def update(self, now_playing: NowPlaying, artwork: Artwork, image_path: Path) -> None:
         # Idle wallpapers are routed to every image output; unless asked
         # to show them, treat them as "nothing playing" so the device can
-        # switch its backlight off.
-        if now_playing.source == "idle" and not self.config.show_idle_images:
+        # switch its backlight off. The idle clock goes before wallpapers.
+        if now_playing.source == "idle" and (
+            self.config.idle_clock or not self.config.show_idle_images
+        ):
             self.on_idle()
             return
 
@@ -140,7 +198,7 @@ class EspDisplayOutput(Output):
         self._show(_baseline_jpeg(image, self.config.jpeg_quality), now_playing, text=True)
 
     def _show(self, jpeg: bytes, now_playing: NowPlaying, text: bool) -> None:
-        version = hashlib.sha1(jpeg).hexdigest()[:12]
+        version = _version_of(jpeg)
         with self._lock:
             self._jpeg = jpeg
             self._version = version
@@ -157,8 +215,36 @@ class EspDisplayOutput(Output):
     # -- HTTP --------------------------------------------------------------
 
     def snapshot(self) -> tuple[str, Optional[bytes], Optional[NowPlaying]]:
+        """What the device should show right now: (version, JPEG, item).
+        While idle that is the word clock if it is on, with no item."""
         with self._lock:
+            if self._jpeg is None and self._clock_on():
+                version, jpeg = self._clock_frame()
+                return version, jpeg, None
             return self._version, self._jpeg, self._now_playing
+
+    def _clock_on(self) -> bool:
+        return self.config.idle_clock and not outside_active_hours(self.config)
+
+    def _clock_frame(self) -> tuple[str, bytes]:
+        """The clock for the current time, drawn when the device asks and
+        only again once it reads differently. Call with the lock held."""
+        now = _now()
+        reading = word_clock.spoken_lines(
+            now.hour, now.minute, self._clock_phrase, self.config.idle_clock_12h
+        )
+        if self._clock is None or self._clock[0] != reading:
+            image = render_clock(
+                reading,
+                self.config.width,
+                self.config.height,
+                self._clock_theme,
+                self._header_case,
+                self._time_case,
+            )
+            jpeg = _baseline_jpeg(image, self.config.jpeg_quality)
+            self._clock = (reading, _version_of(jpeg), jpeg)
+        return self._clock[1], self._clock[2]
 
     def build_http_blueprint(self, url_prefix: str, sock=None) -> Blueprint:
         self._url_prefix = url_prefix
@@ -184,8 +270,12 @@ class EspDisplayOutput(Output):
         @bp.get("/api/state")
         def api_state():
             version, _jpeg, np = self.snapshot()
+            if version == IDLE_STATE:
+                shown = "idle"
+            else:
+                shown = "playing" if np else "clock"
             payload = {
-                "state": "idle" if version == IDLE_STATE else "playing",
+                "state": shown,
                 "version": version,
                 "title": np.title if np else "",
                 "artist": np.subtitle if np and np.media_type == "music" else "",

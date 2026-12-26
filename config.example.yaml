@@ -522,6 +522,13 @@ outputs:
     fit: contain               # contain = black bars, cover = fill and crop
     jpeg_quality: 85
     show_idle_images: false    # false = state "idle", device turns backlight off
+    idle_clock: false          # true = Swedish word clock while nothing plays
+    idle_clock_theme: plain    # plain or neon
+    idle_clock_12h: false      # true = "fem i halv tre" at 14:25 too
+    idle_clock_phrase: tjugo   # tjugo ("tjugo över tre") or halv ("tio i halv fyra")
+    idle_clock_header_case: upper   # upper ("KLOCKAN ÄR") or sentence ("Klockan är")
+    idle_clock_time_case: upper     # the same choice for the time itself
+    # active_hours: "06:00-23:00"  # dark outside these hours (clock included)
     keep_first_image: false    # true = keep the track's first cover (no switch
                                #   to a looked-up cover, no rotation)
     allow_media_types:         # album art only

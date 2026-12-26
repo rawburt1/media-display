@@ -16,7 +16,7 @@
 {% if version == "idle" %}
   <p>Nothing playing right now. The display should be dark.</p>
 {% else %}
-  <p>Now showing: {{ now_playing.title if now_playing else "" }}{% if now_playing and now_playing.subtitle %} by {{ now_playing.subtitle }}{% endif %}</p>
+  <p>Now showing: {% if now_playing %}{{ now_playing.title }}{% if now_playing.subtitle %} by {{ now_playing.subtitle }}{% endif %}{% else %}the word clock (nothing is playing){% endif %}</p>
   <img src="{{ url_for('.image', v=version) }}" alt="Current image" width="{{ width }}" height="{{ height }}">
 {% endif %}
 <h2>Addresses for the device</h2>

@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- The ESP32 display can show the Swedish word clock while nothing is playing
+  (`outputs.esp_display.idle_clock`, off by default), with the same looks and
+  wordings as the Pixoo's. It goes dark outside `active_hours`. The device
+  needs no new firmware.
 - A music quiz on top of Hitster-safe mode (Dashboard > Quiz): the host reveals
   the playing song's year, artist, title and cover one step at a time on a
   separate page for the players. Off until `outputs.config[].quiz_password` is
@@ -27,6 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `/health` as `outputs[].diagnostics`.
 
 ### Fixed
+- The ESPHome config for the Waveshare ESP32-S3-Touch-LCD-4 (rev 4.0) showed
+  wrong colors and rolling bands: it now resets the panel the way Waveshare
+  does, sends their full init sequence and runs the pixel clock at 16 MHz. It
+  also uses the `image:` format that ESPHome 2027.1 requires.
 - Home Assistant's "next image" and "refresh artwork" buttons act right away
   instead of at the next poll.
 - Hitster-safe mode now hides the song as soon as it is switched on, instead of
