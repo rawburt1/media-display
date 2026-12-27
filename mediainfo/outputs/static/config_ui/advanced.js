@@ -15,14 +15,17 @@
 var ADVANCED_COMPONENT_IDS = ['general', 'auth', 'logging'];
 
 var rawYaml = null;              // null = not yet loaded
+var rawRevision = null;          // the file's revision when loaded, see components.js's detailBase
+var rawSaving = false;
 var configBackups = null;        // null = not yet loaded
 var backupRestoreResult = null;  // {text, className} - persists across re-renders, same pattern as detailPendingStatus
-var advancedRawStatus = null;    // {text, className} - see components.js's detailPendingStatus for why this exists
+var advancedRawStatus = null;    // {text, className} - kept until the next save or visit, since a reload redraws the section several times
 
 function fetchRawYaml() {
   return apiFetch('/api/config').then(function(r) { return r.json(); }).then(function(cfg) {
     rawYaml = cfg.raw_yaml || '';
-  }).catch(function() { rawYaml = ''; });
+    rawRevision = cfg.revisions.file;
+  }).catch(function() { rawYaml = ''; rawRevision = null; }); // unreadable file: allow saving a good one over it
 }
 
 function advancedSettingsCards() {
@@ -82,7 +85,6 @@ function renderAdvancedSection() {
   if (advancedRawStatus) {
     var statusEl = document.getElementById('raw-status');
     if (statusEl) { statusEl.textContent = advancedRawStatus.text; statusEl.className = advancedRawStatus.className; }
-    advancedRawStatus = null;
   }
 }
 
@@ -170,23 +172,32 @@ function loadConfigFileIntoRawEditor(inputEl) {
   reader.readAsText(file);
 }
 
+function discardRawEdits() {
+  if (!confirm('Discard unsaved changes?')) return;
+  advancedRawStatus = null;
+  refreshAfterConfigWrite();
+}
+
 function saveRawYaml() {
+  if (rawSaving) return;
+  rawSaving = true;
+  advancedRawStatus = null;
   var statusEl = document.getElementById('raw-status');
   var text = document.getElementById('raw-yaml').value;
   statusEl.textContent = 'Saving…'; statusEl.className = '';
   apiFetch('/api/config/raw', {
     method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, CSRF_HEADERS),
-    body: JSON.stringify({ yaml: text }),
+    body: JSON.stringify({ yaml: text, base: rawRevision ? { file: rawRevision } : null }),
   }).then(function(r) { return r.json(); }).then(function(d) {
     if (!d.ok) {
-      statusEl.textContent = d.error || 'Save failed.';
-      statusEl.className = 'err';
+      showSaveError(statusEl, d, discardRawEdits);
       return;
     }
     advancedRawStatus = {
       text: 'Saved - most changes take effect within a few seconds (outputs and authentication need a restart).',
       className: 'ok',
     };
-    refreshAfterConfigWrite();
-  }).catch(function() { statusEl.textContent = 'Request failed.'; statusEl.className = 'err'; });
+    return refreshAfterConfigWrite();
+  }).catch(function() { statusEl.textContent = 'Request failed.'; statusEl.className = 'err'; })
+    .then(function() { rawSaving = false; });
 }

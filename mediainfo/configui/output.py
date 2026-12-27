@@ -95,7 +95,7 @@ from mediainfo.configui.config_schema import (
     _as_instance_list,
     _build_schema,
 )
-from mediainfo.configui.config_store import ConfigStore
+from mediainfo.configui.config_store import ConfigStore, StaleConfigError
 from mediainfo.configui.config_yaml_io import _read_config
 from mediainfo.configui.ui_builder import (
     build_components,
@@ -470,6 +470,9 @@ class ConfigUiOutput(Output):
 
         @bp.get("/api/config")
         def get_config():
+            # Read before the settings themselves: a change in between then
+            # refuses the next save instead of going unnoticed.
+            revisions = self._store.get_revisions()
             with self._lock:
                 raw_yaml = (
                     self.config_path.read_text(encoding="utf-8")
@@ -483,6 +486,7 @@ class ConfigUiOutput(Output):
                     "values": values,
                     "outputs": outputs,
                     "raw_yaml": raw_yaml,
+                    "revisions": revisions,
                     "secrets_set": {**values_secrets, **output_secrets},
                     "hidden_types": self._store.get_hidden_types(),
                 }
@@ -575,9 +579,12 @@ class ConfigUiOutput(Output):
         @bp.post("/api/config/form")
         def save_form():
             body = request.get_json(silent=True) or {}
-            error, restart_required, changed_outputs = self._store.save_form(
-                body.get("values") or {}, body.get("outputs") or {}
-            )
+            try:
+                error, restart_required, changed_outputs = self._store.save_form(
+                    body.get("values") or {}, body.get("outputs") or {}, body.get("base")
+                )
+            except StaleConfigError as exc:
+                return jsonify({"ok": False, "stale": True, "error": str(exc)}), 409
             if error:
                 return jsonify({"ok": False, "error": error}), 400
             if restart_required:
@@ -588,7 +595,12 @@ class ConfigUiOutput(Output):
         @bp.post("/api/config/raw")
         def save_raw():
             body = request.get_json(silent=True) or {}
-            error, restart_required, changed_outputs = self._store.save_raw(body.get("yaml") or "")
+            try:
+                error, restart_required, changed_outputs = self._store.save_raw(
+                    body.get("yaml") or "", body.get("base")
+                )
+            except StaleConfigError as exc:
+                return jsonify({"ok": False, "stale": True, "error": str(exc)}), 409
             if error:
                 return jsonify({"ok": False, "error": error}), 400
             if restart_required:

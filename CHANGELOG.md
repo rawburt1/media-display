@@ -31,6 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `/health` as `outputs[].diagnostics`.
 
 ### Fixed
+- A config UI tab that was left open can no longer overwrite newer display,
+  priority or raw YAML settings with its old values. The save is refused, with
+  a button that loads the current settings.
+- "Saved" stays visible after saving in the raw YAML editor.
 - The config UI refuses to save a second display of a type with its own web
   address (such as the ESP32 display) without a name, or with the same name as
   another. Saving one used to stop the whole program from starting. The page

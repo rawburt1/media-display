@@ -12,6 +12,8 @@ than owning its own.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 from pathlib import Path
@@ -38,6 +40,23 @@ from mediainfo.configui.config_schema import (
 from mediainfo.configui.config_yaml_io import _dump_config, _read_config, _yaml
 
 logger = logging.getLogger(__name__)
+
+_FILE = "file"
+_PRIORITY_FIELDS = ("priority", "idle_priority")
+
+
+class StaleConfigError(Exception):
+    """A save was based on settings that have since been changed elsewhere."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "These settings were changed somewhere else after this page loaded them, "
+            "so nothing was saved. Load the current settings and make your change again."
+        )
+
+
+def _revision(shown: Any) -> str:
+    return hashlib.sha256(json.dumps(shown, default=str).encode("utf-8")).hexdigest()[:16]
 
 
 class ConfigStore:
@@ -102,7 +121,10 @@ class ConfigStore:
         """
         with self._lock:
             data = _read_config(self.config_path)
+        return self._shown_outputs(data)
 
+    @staticmethod
+    def _shown_outputs(data: Any) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, bool]]:
         section = data.get("outputs") or {}
         # Show (and in save_form, write) old `pixoo` entries with `size: 16`
         # where they belong now.
@@ -147,6 +169,46 @@ class ConfigStore:
                 out_instances.append(entry)
             result[type_name] = out_instances
         return result, secrets_set
+
+    def get_revisions(self) -> Dict[str, str]:
+        """A short fingerprint for each part of the config that the page posts
+        back whole: every output type's instances, the priority lists, and
+        the raw file. The page sends back those it started from, so a save
+        from a tab with old values is refused (see _check_base()).
+
+        Made from what the page is shown, so an unrelated change doesn't get
+        in the way, and secrets (blanked there) are not part of it.
+        """
+        with self._lock:
+            return self._revisions()
+
+    def _file_revision(self) -> str:
+        return _revision(
+            self.config_path.read_text(encoding="utf-8") if self.config_path.exists() else ""
+        )
+
+    def _revisions(self) -> Dict[str, str]:
+        data = _read_config(self.config_path)
+        defaults = {name: default for name, _type, default in _GENERAL_FIELDS}
+        revisions = {_FILE: self._file_revision()}
+        for name in _PRIORITY_FIELDS:
+            revisions[f"general.{name}"] = _revision(data.get(name, defaults.get(name)))
+        for type_name, instances in self._shown_outputs(data)[0].items():
+            revisions[f"outputs.{type_name}"] = _revision(instances)
+        return revisions
+
+    def _check_base(self, base: Any) -> None:
+        """Raise StaleConfigError if a part named in `base` has changed since.
+        Call with the lock held. Without a base (scripts) nothing is checked.
+        """
+        if not isinstance(base, dict) or not base:
+            return
+        # The raw editor must be able to repair a file that can't be parsed.
+        current = {_FILE: self._file_revision()} if set(base) == {_FILE} else self._revisions()
+        changed = [part for part, revision in base.items() if current.get(part) != revision]
+        if changed:
+            logger.warning("Rejected config save from an outdated page: %s", ", ".join(changed))
+            raise StaleConfigError()
 
     def get_hidden_types(self) -> Dict[str, List[str]]:
         """Plugin type names hidden from the Media sources/Displays &
@@ -196,11 +258,15 @@ class ConfigStore:
         return None
 
     def save_form(
-        self, values: Dict[str, Any], outputs: Dict[str, List[Dict[str, Any]]]
+        self,
+        values: Dict[str, Any],
+        outputs: Dict[str, List[Dict[str, Any]]],
+        base: Any = None,
     ) -> Tuple[Optional[str], bool, FrozenSet[str]]:
         """Merge posted form data into config.yaml. Returns
         (error_message, restart_required, changed_output_types);
-        error_message is None on success.
+        error_message is None on success. Raises StaleConfigError if `base`
+        (see get_revisions()) is out of date.
 
         changed_output_types is the subset of `outputs`' keys that are
         registered output types (see OUTPUT_CONFIG_TYPES) and were
@@ -212,6 +278,7 @@ class ConfigStore:
         comment below.
         """
         with self._lock:
+            self._check_base(base)
             data = _read_config(self.config_path)
 
             self._merge_single_instance_fields(data, values)
@@ -346,8 +413,11 @@ class ConfigStore:
             merged.append(instance)
         section[type_name] = merged
 
-    def save_raw(self, raw_yaml: str) -> Tuple[Optional[str], bool, FrozenSet[str]]:
-        """Returns (error_message, restart_required, changed_output_types)."""
+    def save_raw(
+        self, raw_yaml: str, base: Any = None
+    ) -> Tuple[Optional[str], bool, FrozenSet[str]]:
+        """Returns (error_message, restart_required, changed_output_types).
+        Raises StaleConfigError like save_form()."""
         try:
             parsed = _yaml.load(raw_yaml) or {}
             config = Config.from_dict(parsed)
@@ -360,6 +430,7 @@ class ConfigStore:
             return address_error, False, frozenset()
 
         with self._lock:
+            self._check_base(base)
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
             backup_config_file(self.config_path)
             with self.config_path.open("w", encoding="utf-8") as f:

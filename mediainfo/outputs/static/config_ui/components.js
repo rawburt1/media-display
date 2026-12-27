@@ -358,6 +358,18 @@ var detailNewGroupName = '';         // theme_group_editor's "+ Add group" name 
 // avoids the race instead of racing the DOM directly.
 var detailPendingStatus = null;
 
+// What the settings on this page looked like when loaded (from /api/config's
+// `revisions`), sent back on save so that a tab left open can't overwrite
+// newer changes. Null for pages that only post the fields that were edited.
+var detailBase = null;
+var detailSaving = false;
+
+function setDetailBase(cfg) {
+  var key = 'outputs.' + detailOutputType;
+  detailBase = {};
+  detailBase[key] = cfg.revisions[key];
+}
+
 function findDetailField(name) {
   var all = (detailComponent.essential_fields || []).concat(detailComponent.advanced_fields || []);
   for (var i = 0; i < all.length; i++) {
@@ -1185,6 +1197,7 @@ function loadOutputInstances(c) {
   return apiFetch('/api/config').then(function(r) { return r.json(); }).then(function(cfg) {
     var instances = (cfg.outputs && cfg.outputs[typeName]) || [];
     detailOutputType = typeName;
+    setDetailBase(cfg);
     detailOutputsWorking = JSON.parse(JSON.stringify(instances));
     if (!detailOutputsWorking.length) detailOutputsWorking.push({});
     // Clamp rather than reset to 0 - renderComponentDetail() already resets
@@ -1286,6 +1299,7 @@ function loadThemeInstances(c) {
   return apiFetch('/api/config').then(function(r) { return r.json(); }).then(function(cfg) {
     var instances = (cfg.outputs && cfg.outputs.themes) || [];
     detailOutputType = 'themes';
+    setDetailBase(cfg);
     detailThemeName = themeName;
     detailOutputsWorking = JSON.parse(JSON.stringify(instances));
     if (!detailOutputsWorking.length) detailOutputsWorking.push({});
@@ -1302,6 +1316,7 @@ function loadAutoRotateInstances(c) {
     var cfg = results[0], schema = results[1];
     var instances = (cfg.outputs && cfg.outputs.themes) || [];
     detailOutputType = 'themes';
+    setDetailBase(cfg);
     detailOutputsWorking = JSON.parse(JSON.stringify(instances));
     if (!detailOutputsWorking.length) detailOutputsWorking.push({});
     if (!detailOutputsWorking[0].auto_rotate) detailOutputsWorking[0].auto_rotate = {};
@@ -1324,7 +1339,7 @@ function loadAutoRotateInstances(c) {
 
 function fetchComponentDetail(id) {
   var el = document.getElementById('section-component');
-  apiFetch('/api/ui/component/' + encodeURIComponent(id)).then(function(r) { return r.json(); }).then(function(c) {
+  return apiFetch('/api/ui/component/' + encodeURIComponent(id)).then(function(r) { return r.json(); }).then(function(c) {
     if (c.error) {
       el.innerHTML = '<h1>Not found</h1><p class="lede">' + esc(c.error) + '</p>';
       return;
@@ -1332,11 +1347,11 @@ function fetchComponentDetail(id) {
     detailComponent = c;
     setActiveNav(CATEGORY_TO_SECTION[c.category] || '');
     if (c.component_type === 'output') {
-      loadOutputInstances(c).then(renderComponentDetailBody);
+      return loadOutputInstances(c).then(renderComponentDetailBody);
     } else if (c.component_type === 'theme') {
-      loadThemeInstances(c).then(renderComponentDetailBody);
+      return loadThemeInstances(c).then(renderComponentDetailBody);
     } else if (c.component_type === 'theme_group_editor') {
-      loadAutoRotateInstances(c).then(renderComponentDetailBody);
+      return loadAutoRotateInstances(c).then(renderComponentDetailBody);
     } else {
       renderComponentDetailBody();
     }
@@ -1351,11 +1366,14 @@ function renderComponentDetail(id) {
     el.innerHTML = '<h1>Component</h1><p class="lede">Not found.</p>';
     return;
   }
-  if (!detailComponent || detailComponent.id !== id) {
+  // Coming back to a page without unsaved edits loads it again too: the
+  // settings may have changed in the meantime.
+  if (!detailComponent || detailComponent.id !== id || !hasUnsavedComponentEdits) {
     detailEdits = {};
     detailReplacingSecret = {};
     detailOutputsWorking = null;
     detailOutputType = null;
+    detailBase = null;
     detailInstanceIndex = 0;
     detailThemeName = null;
     detailAdvancedOpen = false;
@@ -1370,6 +1388,7 @@ function renderComponentDetail(id) {
 }
 
 function saveDetailComponent() {
+  if (detailSaving) return; // a double click would be refused as outdated
   var c = detailComponent;
   var statusEl = document.getElementById('detail-save-status');
   statusEl.textContent = 'Saving…';
@@ -1379,7 +1398,7 @@ function saveDetailComponent() {
   if (c.component_type === 'output' || c.component_type === 'theme' || c.component_type === 'theme_group_editor') {
     var outputsPayload = {};
     outputsPayload[detailOutputType] = detailOutputsWorking;
-    body = { outputs: outputsPayload };
+    body = { outputs: outputsPayload, base: detailBase };
   } else {
     var values = {};
     Object.keys(detailEdits).forEach(function(name) {
@@ -1388,13 +1407,13 @@ function saveDetailComponent() {
     body = { values: values };
   }
 
+  detailSaving = true;
   apiFetch('/api/config/form', {
     method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, CSRF_HEADERS),
     body: JSON.stringify(body),
   }).then(function(r) { return r.json(); }).then(function(d) {
     if (!d.ok) {
-      statusEl.textContent = d.error || 'Save failed.';
-      statusEl.className = 'err';
+      showSaveError(statusEl, d, discardDetailEdits);
       return;
     }
     detailPendingStatus = {
@@ -1406,12 +1425,12 @@ function saveDetailComponent() {
     hasUnsavedComponentEdits = false;
     detailEdits = {};
     detailReplacingSecret = {};
-    fetchComponentDetail(c.id);
     fetchDashboard();
+    return fetchComponentDetail(c.id);
   }).catch(function() {
     statusEl.textContent = 'Request failed.';
     statusEl.className = 'err';
-  });
+  }).then(function() { detailSaving = false; });
 }
 
 function discardDetailEdits() {

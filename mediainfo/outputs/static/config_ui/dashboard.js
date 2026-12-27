@@ -83,6 +83,22 @@ var CSRF_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' };
 var API_PREFIX = window.API_PREFIX || '';
 function apiFetch(url, opts) { return fetch(API_PREFIX + url, opts); }
 
+// A failed save's message. When the settings were changed elsewhere (another
+// tab, or config.yaml itself) it comes with a button that loads them; until
+// then the user's own edits stay on the page.
+function showSaveError(statusEl, d, reload) {
+  statusEl.textContent = d.error || 'Save failed.';
+  statusEl.className = 'err';
+  if (!d.stale) return;
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn secondary small';
+  btn.style.marginLeft = '8px';
+  btn.textContent = 'Load current settings';
+  btn.onclick = reload;
+  statusEl.appendChild(btn);
+}
+
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 }
@@ -247,7 +263,7 @@ function renderSection(name, param) {
   else if (CATEGORY_SECTIONS.indexOf(name) !== -1) renderCategorySection(name);
   else if (name === 'library') renderLibrarySection(param);
   else if (name === 'health') renderHealthSection();
-  else if (name === 'advanced') renderAdvancedSection();
+  else if (name === 'advanced') { rawYaml = null; advancedRawStatus = null; renderAdvancedSection(); } // always the file as it is now
   else if (name === 'help') renderHelpSection();
   else if (name === 'component') renderComponentDetail(param);
   else if (name === 'wizard') renderWizard();
@@ -565,12 +581,18 @@ function fetchPipeline() {
 // or closing the tab mid-edit is guarded the same way a component
 // detail page's edits are.
 // ---------------------------------------------------------------------
+var priorityBase = null; // their revisions when loaded, see components.js's detailBase
+var prioritySaving = false;
 var priorityWorking = null; // {"general.priority": [...], "general.idle_priority": [...]} once loaded
 
 function fetchPriorityLists() {
   if (hasUnsavedComponentEdits) return Promise.resolve(); // don't clobber an in-progress edit on a poll tick
   return apiFetch('/api/config').then(function(r) { return r.json(); }).then(function(cfg) {
     var values = cfg.values || {};
+    priorityBase = {
+      'general.priority': cfg.revisions['general.priority'],
+      'general.idle_priority': cfg.revisions['general.idle_priority'],
+    };
     priorityWorking = {
       'general.priority': values['general.priority'] || [],
       'general.idle_priority': values['general.idle_priority'] || [],
@@ -667,21 +689,22 @@ function renderPriorityList(componentType, key, title, help, noun) {
 }
 
 function savePriorityLists() {
+  if (prioritySaving) return;
   var statusEl = document.getElementById('priority-save-status');
   statusEl.textContent = 'Saving…';
   statusEl.className = '';
+  prioritySaving = true;
   apiFetch('/api/config/form', {
     method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, CSRF_HEADERS),
-    body: JSON.stringify({ values: priorityWorking }),
+    body: JSON.stringify({ values: priorityWorking, base: priorityBase }),
   }).then(function(r) { return r.json(); }).then(function(d) {
     if (!d.ok) {
-      statusEl.textContent = d.error || 'Save failed.';
-      statusEl.className = 'err';
+      showSaveError(statusEl, d, discardPriorityEdits);
       return;
     }
     hasUnsavedComponentEdits = false;
     fetchDashboard();
-    fetchPriorityLists().then(renderPipeline).then(function() {
+    return fetchPriorityLists().then(renderPipeline).then(function() {
       var freshStatusEl = document.getElementById('priority-save-status');
       if (freshStatusEl) {
         freshStatusEl.textContent = 'Saved - changes take effect within a few seconds.';
@@ -691,7 +714,7 @@ function savePriorityLists() {
   }).catch(function() {
     statusEl.textContent = 'Request failed.';
     statusEl.className = 'err';
-  });
+  }).then(function() { prioritySaving = false; });
 }
 
 function discardPriorityEdits() {

@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from flask import Flask
 from PIL import Image
 
@@ -495,3 +496,72 @@ def test_adding_a_second_esp32_display_asks_for_a_name(page, scratch_config_path
     saved = Config.load(scratch_config_path).outputs["esp_display"]
     assert [d.label for d in saved] == ["", "esp2"]
     assert page.console_errors == [], json.dumps(page.console_errors)
+
+
+def test_old_tab_cannot_overwrite_newer_settings(page, scratch_config_path):  # noqa: F811
+    page.on("dialog", lambda dialog: dialog.accept())
+    open_ui(page, "component/outputs.esp_display")
+    old_tab = page.context.browser.new_page()
+    old_tab.on("dialog", lambda dialog: dialog.accept())
+    old_tab.goto(f"{page.base_url}/config/#component/outputs.esp_display", wait_until="networkidle")
+
+    def save(tab):
+        # Twice in a row, as in a double click: must not count as outdated.
+        tab.evaluate("saveDetailComponent(); saveDetailComponent()")
+        tab.wait_for_function("!detailSaving")
+        return tab.locator("#detail-save-status").inner_text()
+
+    def edit(tab, theme):
+        tab.evaluate(
+            "t => { detailOutputsWorking[0].idle_clock_theme = t; hasUnsavedComponentEdits = true; }",
+            theme,
+        )
+
+    def saved():
+        config = yaml.safe_load(scratch_config_path.read_text(encoding="utf-8"))
+        return config["outputs"]["esp_display"][0]["idle_clock_theme"]
+
+    edit(page, "neon")
+    assert save(page).startswith("Saved")
+    assert save(page).startswith("Saved")
+
+    edit(old_tab, "plain")
+    assert "nothing was saved" in save(old_tab)
+    assert saved() == "neon"
+    old_tab.click("text=Load current settings")
+    old_tab.wait_for_function("detailOutputsWorking[0].idle_clock_theme === 'neon'")
+    edit(old_tab, "plain")
+    assert save(old_tab).startswith("Saved")
+    assert saved() == "plain"
+
+    # Another page in the same tab always shows the file as it is now.
+    open_ui(page, "advanced")
+    page.wait_for_selector("#raw-yaml")
+    scratch_config_path.write_text(
+        scratch_config_path.read_text(encoding="utf-8") + "# by hand\n", encoding="utf-8"
+    )
+    page.click("text=Save raw YAML")
+    page.click("#raw-status >> text=Load current settings")
+    page.wait_for_function(
+        "(document.getElementById('raw-yaml') || {value: ''}).value.includes('# by hand')"
+    )
+    page.click("text=Save raw YAML")
+    page.wait_for_selector("#raw-status:has-text('Saved')")
+
+
+def test_outdated_priority_list_is_refused(page, scratch_config_path):  # noqa: F811
+    page.on("dialog", lambda dialog: dialog.accept())
+    open_ui(page, "dashboard/pipeline")
+    page.wait_for_selector("#priority-save-status", state="attached")
+    page.evaluate("priorityRemove('general.priority', 'kodi')")
+    config = yaml.safe_load(scratch_config_path.read_text(encoding="utf-8"))
+    config["priority"] = ["kodi", "plex"]
+    scratch_config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    page.evaluate("savePriorityLists()")
+    page.click("#priority-save-status >> text=Load current settings")
+    page.wait_for_function("priorityWorking['general.priority'].length === 2")
+    page.evaluate("priorityMove('general.priority', 'plex', -1); savePriorityLists()")
+    page.wait_for_function("!prioritySaving")
+    config = yaml.safe_load(scratch_config_path.read_text(encoding="utf-8"))
+    assert config["priority"] == ["plex", "kodi"]

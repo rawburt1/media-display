@@ -2777,3 +2777,99 @@ def test_restore_backup_warns_about_second_web_display_without_a_name(config_pat
     data = client.post("/api/config/backups/restore", json={"filename": filename}).get_json()
     assert data["ok"] is True
     assert "needs a name" in data["warning"]
+
+
+# ---------------------------------------------------------------------------
+# A page left open must not overwrite newer settings
+# ---------------------------------------------------------------------------
+
+
+def _save_displays(client, displays, base):
+    return client.post(
+        "/api/config/form", json={"outputs": {"esp_display": displays}, "base": base}
+    )
+
+
+def test_save_form_refuses_outdated_page(config_path):
+    client = _client(_output(config_path))
+    cfg = client.get("/api/config").get_json()
+    base = {"outputs.esp_display": cfg["revisions"]["outputs.esp_display"]}
+    displays = cfg["outputs"]["esp_display"]
+    displays[0]["idle_clock_theme"] = "neon"
+    assert _save_displays(client, displays, base).status_code == 200
+
+    before = config_path.read_text()
+    # An unnamed second display: being outdated is what the user needs to hear.
+    resp = _save_displays(client, [{"enabled": True}, {"enabled": True}], base)
+    assert resp.status_code == 409
+    assert resp.get_json()["stale"] is True
+    assert "changed somewhere else" in resp.get_json()["error"]
+    assert config_path.read_text() == before
+
+    cfg = client.get("/api/config").get_json()
+    base = {"outputs.esp_display": cfg["revisions"]["outputs.esp_display"]}
+    assert _save_displays(client, cfg["outputs"]["esp_display"], base).status_code == 200
+
+
+def test_unrelated_change_does_not_make_a_page_outdated(config_path):
+    client = _client(_output(config_path))
+    cfg = client.get("/api/config").get_json()
+    base = {"outputs.esp_display": cfg["revisions"]["outputs.esp_display"]}
+    client.post("/api/config/form", json={"values": {"sources.kodi.host": "10.0.0.99"}})
+    client.post("/api/config/form", json={"outputs": {"ulanzi": [{"enabled": False}]}})
+    assert _save_displays(client, cfg["outputs"]["esp_display"], base).status_code == 200
+
+
+def test_every_output_type_can_be_saved_twice_from_a_fresh_page(config_path):
+    client = _client(_output(config_path))
+    for type_name in client.get("/api/config").get_json()["outputs"]:
+        for _ in range(2):
+            cfg = client.get("/api/config").get_json()
+            key = f"outputs.{type_name}"
+            body = {
+                "outputs": {type_name: cfg["outputs"][type_name]},
+                "base": {key: cfg["revisions"][key]},
+            }
+            assert client.post("/api/config/form", json=body).status_code != 409, type_name
+
+
+def test_priority_save_refuses_outdated_page(config_path):
+    client = _client(_output(config_path))
+    revisions = client.get("/api/config").get_json()["revisions"]
+    base = {"general.priority": revisions["general.priority"]}
+    body = {"values": {"general.priority": []}, "base": base}
+    config_path.write_text("priority: [kodi, plex]\n")
+    assert client.post("/api/config/form", json=body).status_code == 409
+    assert config_path.read_text() == "priority: [kodi, plex]\n"
+
+
+def test_save_raw_refuses_outdated_page(config_path):
+    client = _client(_output(config_path))
+    base = {"file": client.get("/api/config").get_json()["revisions"]["file"]}
+    body = {"yaml": "poll_interval_seconds: 9\n", "base": base}
+    config_path.write_text("poll_interval_seconds: 7\n")
+    resp = client.post("/api/config/raw", json=body)
+    assert resp.status_code == 409
+    assert resp.get_json()["stale"] is True
+    assert config_path.read_text() == "poll_interval_seconds: 7\n"
+
+    body["base"] = {"file": client.get("/api/config").get_json()["revisions"]["file"]}
+    assert client.post("/api/config/raw", json=body).status_code == 200
+
+
+def test_revisions_do_not_depend_on_secrets(config_path):
+    client = _client(_output(config_path))
+    config_path.write_text("outputs:\n  config:\n  - enabled: true\n    quiz_password: one\n")
+    first = client.get("/api/config").get_json()["revisions"]["outputs.config"]
+    config_path.write_text("outputs:\n  config:\n  - enabled: true\n    quiz_password: two\n")
+    assert client.get("/api/config").get_json()["revisions"]["outputs.config"] == first
+
+
+def test_raw_editor_can_repair_a_broken_file(config_path):
+    client = _client(_output(config_path))
+    config_path.write_text("outputs: [broken\n")
+    old = client.post("/api/config/raw", json={"yaml": "priority: []\n", "base": {"file": "x"}})
+    assert old.status_code == 409
+    resp = client.post("/api/config/raw", json={"yaml": "priority: []\n", "base": None})
+    assert resp.status_code == 200
+    assert config_path.read_text() == "priority: []\n"
