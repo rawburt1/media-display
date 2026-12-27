@@ -598,6 +598,8 @@ outputs:
     #   screen) | info (poster 12 s, then title and year)
     # episode_layout: full      # Pixoo64 only: full | info (picture 12 s,
     #   then series, episode title and s01e01)
+    # keep_first_image: false   # Pixoo64 only: true = only the first cover or
+    #   poster (usually the player's own), no rotation between pictures
     # server_host: 192.168.1.10 # Pixoo64: this machine's LAN address - the
     #   Pixoo then fetches animations (scrolling titles, slides) as one GIF
     #   from the shared HTTP server: fast, and smooth scrolling. Empty =

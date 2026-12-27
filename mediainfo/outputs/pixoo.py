@@ -331,6 +331,10 @@ class PixooOutput(Output):
         # when the current half started (playing_clock_alternate_seconds).
         self._art: Callable[[], Frame] | None = None
         self._art_item: tuple | None = None
+        # keep_first_image: what the picture now on screen is for (item and
+        # role), its file, and the texts drawn with it. None until it has
+        # been sent, so a failed delivery is tried again.
+        self._kept: tuple[Hashable, Path, list[str]] | None = None
         # Whether the playing item alternates with the clock at all.
         self._art_alternates = False
         self._art_drawn: Hashable = _NOT_DRAWN
@@ -492,6 +496,18 @@ class PixooOutput(Output):
         # health/alerting (see orchestrator.py:_call_output). Swallowing
         # them here used to mean a Pixoo that dropped off the network was
         # silently reported as healthy.
+        item = (now_playing.identity, now_playing.media_type, now_playing.season)
+        texts = _info_texts(now_playing)
+        if self.config.keep_first_image and self._art is not None and self._kept is not None:
+            kept_for, kept_path, kept_texts = self._kept
+            if kept_for == (item, self.role):
+                if texts == kept_texts:
+                    # Same item, already showing its first picture - keep it.
+                    return
+                if kept_path.exists():
+                    # Lookups filled in e.g. the year: same picture, new text.
+                    image_path = kept_path
+        self._kept = None
         self.shown.set(
             None if now_playing.source == "idle" else ShownPicture(now_playing.identity, image_path)
         )
@@ -555,7 +571,6 @@ class PixooOutput(Output):
             def art() -> Frame:
                 return None, image, []
 
-        item = (now_playing.identity, now_playing.media_type, now_playing.season)
         new_item = item != self._art_item
         self._art, self._art_item = art, item
         self._art_alternates = mode == "alternate"
@@ -569,11 +584,13 @@ class PixooOutput(Output):
             # restarting the artwork half. During the clock half it's just
             # stored and shown when the artwork half comes round.
             self._show_art(force=True)
+        self._kept = ((item, self.role), image_path, texts)
 
     def frame_key(self, now_playing: NowPlaying) -> Hashable:
         return led_symbols.frame_key(now_playing)
 
     def show_item(self, now_playing: NowPlaying) -> None:
+        self._kept = None
         key = led_symbols.frame_key(now_playing)
         image = led_symbols.render(*key)
         self.shown.set(None)

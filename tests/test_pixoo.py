@@ -1352,6 +1352,64 @@ def test_unusable_video_layouts_fall_back_to_full(tmp_path, settings):
 
 
 # ---------------------------------------------------------------------------
+# keep_first_image
+# ---------------------------------------------------------------------------
+
+
+def _pictures(tmp_path):
+    colors = {"a": (200, 0, 0), "b": (0, 0, 200)}
+    return [_save_image(tmp_path / f"{n}.jpg", color=c) for n, c in colors.items()]
+
+
+def test_pictures_rotate_unless_the_first_is_kept(tmp_path):
+    first, second = _pictures(tmp_path)
+    for keep in (False, True):
+        output = PixooOutput(_config(keep_first_image=keep), _cache(tmp_path))
+        movie = _playing("movie", "Alien", year=1979)
+        assert len(_sent_frames(output, lambda: output.update(movie, _artwork(), first))) == 1
+        frames = _sent_frames(output, lambda: output.update(movie, _artwork(), second))
+        assert len(frames) == (0 if keep else 1)
+        # Something else gets its own picture, and so does the same again after idle.
+        other = _playing("movie", "Aliens", year=1986)
+        frames = _sent_frames(output, lambda: output.update(other, _artwork(), second))
+        assert frames == [output._led_image(second, 64).tobytes()]
+        _sent_frames(output, output.on_idle)
+        frames = _sent_frames(output, lambda: output.update(other, _artwork(), first))
+        assert frames == [output._led_image(first, 64).tobytes()]
+
+
+def test_kept_picture_gets_details_found_later(tmp_path):
+    first, second = _pictures(tmp_path)
+    output = PixooOutput(_config(keep_first_image=True, movie_layout="info"), _cache(tmp_path))
+    before = _sent_frames(
+        output, lambda: output.update(_playing("movie", "Alien"), _artwork(), first)
+    )
+    after = _sent_frames(
+        output, lambda: output.update(_playing("movie", "Alien", year=1979), _artwork(), second)
+    )
+    assert after[0] == before[0] and after[-1] != before[-1]
+
+
+def test_kept_picture_is_sent_again_after_a_failed_delivery(tmp_path):
+    first, second = _pictures(tmp_path)
+    output = PixooOutput(_config(keep_first_image=True), _cache(tmp_path))
+    movie = _playing("movie", "Alien", year=1979)
+    with patch.object(output, "_post", side_effect=OSError("offline")):
+        with pytest.raises(OSError):
+            output.update(movie, _artwork(), first)
+    assert len(_sent_frames(output, lambda: output.update(movie, _artwork(), second))) == 1
+
+
+def test_kept_picture_is_redrawn_when_the_display_mode_changes(tmp_path):
+    first, second = _pictures(tmp_path)
+    output = PixooOutput(_config(keep_first_image=True, movie_layout="info"), _cache(tmp_path))
+    movie = _playing("movie", "Alien", year=1979)
+    _sent_frames(output, lambda: output.update(movie, _artwork(), first))
+    output.role = "cover"
+    assert len(_sent_frames(output, lambda: output.update(movie, _artwork(), second))) == 1
+
+
+# ---------------------------------------------------------------------------
 # No flash between frames: channel and PicID handling
 # ---------------------------------------------------------------------------
 

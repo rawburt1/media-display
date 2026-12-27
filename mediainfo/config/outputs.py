@@ -202,6 +202,10 @@ class PixooConfig(_PixooSharedConfig):
     # only.
     movie_layout: str = "full"
     episode_layout: str = "full"
+    # Keep the first picture shown for a song, movie or episode (usually the
+    # player's own cover or poster) until something else plays, instead of
+    # rotating between all pictures found.
+    keep_first_image: bool = False
     # How the split, banner, slides and info layouts (also of movies and
     # series) write names: "upper" (default, all
     # capitals) or "written" (as the names are written, e.g. "Here Comes
