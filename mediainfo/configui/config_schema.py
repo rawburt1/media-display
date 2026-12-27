@@ -174,6 +174,8 @@ _CHOICE_BUTTON_FIELDS = {
     "music_text_case",
     "music_text_font",
     "music_layout",
+    "movie_layout",
+    "episode_layout",
 }
 
 # Settings a type still accepts in config.yaml but that the form leaves out:
@@ -205,7 +207,10 @@ _CHOICE_LABELS: Dict[str, Dict[str, str]] = {
         "banner": "Cover + banner",
         "caption": "Cover + caption",
         "slides": "Cover, then names",
+        "info": "Cover, then artist, title, album",
     },
+    "movie_layout": {"full": "Full picture", "info": "Picture, then title and year"},
+    "episode_layout": {"full": "Full picture", "info": "Picture, then series and episode"},
 }
 
 # ---------------------------------------------------------------------------
@@ -634,7 +639,9 @@ _ENUM_CHOICES: Dict[str, List[str]] = {
     "saturation_boost": ["off", "low", "medium", "high"],
     "text_removal_method": ["inpaint", "soft_fill", "crop_preference"],
     "idle_clock_phrase": ["tjugo", "halv"],
-    "music_layout": ["full", "split", "banner", "caption", "slides"],
+    "music_layout": ["full", "split", "banner", "caption", "slides", "info"],
+    "movie_layout": ["full", "info"],
+    "episode_layout": ["full", "info"],
     "idle_clock_header_case": ["upper", "sentence"],
     "idle_clock_time_case": ["upper", "sentence"],
     "music_text_case": ["upper", "written"],
@@ -753,14 +760,16 @@ _FIELD_HELP_OVERRIDES: Dict[str, str] = {
     "outputs.pixoo.playing_clock_alternate_seconds": "While something is playing, switch between the album/poster artwork and the word clock, this many seconds each (60 = one minute of each). 0 shows only the artwork. Pixoo64 only.",
     "outputs.pixoo.idle_clock_header_case": 'How the word clock writes "Klockan är": all capitals ("KLOCKAN ÄR") or with only the first letter capital ("Klockan är").',
     "outputs.pixoo.idle_clock_time_case": 'How the word clock writes the time: all capitals ("FEM I HALV TRE") or with only the first letter capital ("Fem i halv tre").',
-    "outputs.pixoo.music_text_case": 'How the split, banner and slides music layouts write artist and title: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun"). The caption layout always uses capitals.',
+    "outputs.pixoo.music_text_case": 'How the split, banner, slides and info layouts write names, also for movies and TV series: all capitals ("HERE COMES THE SUN") or as the names are written ("Here Comes the Sun"). The caption layout always uses capitals.',
     "outputs.pixoo.music_text_font": "Which letters the split music layout uses for artist and title: the word clock's (with the theme's glow; the Pixoo's own text only scrolls names too long to fit) or always the Pixoo's own text (every character shown, still when it fits, scrolling when not).",
     "outputs.pixoo.music_display": "What the Pixoo64 shows while music plays: the album art only, album art and word clock taking turns (Alternate seconds each, a minute if that is 0), or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.movie_display": "What the Pixoo64 shows while a movie plays: the poster only, poster and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.episode_display": "What the Pixoo64 shows while a TV series plays: the picture only, picture and word clock taking turns, or only the word clock. Auto follows the older alternate settings.",
     "outputs.pixoo.clock_only": "Show only the word clock, also while something is playing - no album art, posters or wallpapers. Pixoo64 only.",
     "outputs.pixoo.server_host": "This computer's address on your home network (e.g. 192.168.1.40), Pixoo64 only. When set, the Pixoo fetches animations (scrolling titles, the slides layout) by itself as one GIF: they start much faster and long titles scroll smoothly. Leave empty to send animations picture by picture.",
-    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Names too long to fit scroll across the top instead. "banner" lets the album art fill the screen with the artist and title on a dark banner across the top two lines, scrolling when too long. "caption" shows the album art smaller (48x48) and centered on black, with the artist in small grey letters and the song title in white underneath, scrolling when too long. "slides" shows the album art full screen for 12 seconds, then the artist and song title full screen for 4, in colors taken from the album art; long names wrap onto more lines. Pixoo64 only.',
+    "outputs.pixoo.music_layout": '"full" lets the album art fill the screen; "split" writes the artist and song title across the top half in the word clock\'s letters and theme, with the album art shrunk into the bottom left quarter and a round clock in the bottom right. Names too long to fit scroll across the top instead. "banner" lets the album art fill the screen with the artist and title on a dark banner across the top two lines, scrolling when too long. "caption" shows the album art smaller (48x48) and centered on black, with the artist in small grey letters and the song title in white underneath, scrolling when too long. "slides" shows the album art full screen for 12 seconds, then the artist and song title full screen for 4, in colors taken from the album art; long names wrap onto more lines. "info" does the same with artist, song title and album on a line each; long names scroll if Server host is filled in, otherwise they wrap. Pixoo64 only.',
+    "outputs.pixoo.movie_layout": '"full" lets the poster fill the screen; "info" shows the poster for 12 seconds, then the movie\'s title and year. Long titles scroll if Server host is filled in, otherwise they wrap. Pixoo64 only.',
+    "outputs.pixoo.episode_layout": '"full" lets the picture fill the screen; "info" shows the picture for 12 seconds, then the series, the episode title, and season and episode (s01e01). Long names scroll if Server host is filled in, otherwise they wrap. Pixoo64 only.',
     "outputs.pixoo.idle_clock_theme": '"plain" is warm white letters on black; "neon" is glowing pink and cyan neon tubes on a dark brick wall, like /ordklocka/neon.',
     "outputs.ulanzi.screen_off_hours": "Turn the display off during this daily window, e.g. 23:00-07:00. Leave both times empty to always keep it on.",
     "outputs.mqtt.ha_discovery": "Automatically add a mediainfo device with now-playing sensors to Home Assistant.",

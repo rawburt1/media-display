@@ -592,11 +592,17 @@ outputs:
     #   letters and title in white underneath, scrolling when too long)
     #   | slides (album art full screen 12 s, then artist + title full
     #   screen 4 s in colors from the album art; long names wrap)
+    #   | info (like slides, with artist, title and album on a line each;
+    #   long names scroll if server_host is set, else wrap)
+    # movie_layout: full        # Pixoo64 only: full (the poster fills the
+    #   screen) | info (poster 12 s, then title and year)
+    # episode_layout: full      # Pixoo64 only: full | info (picture 12 s,
+    #   then series, episode title and s01e01)
     # server_host: 192.168.1.10 # Pixoo64: this machine's LAN address - the
     #   Pixoo then fetches animations (scrolling titles, slides) as one GIF
     #   from the shared HTTP server: fast, and smooth scrolling. Empty =
     #   animations are pushed frame by frame (slower, coarser scrolling)
-    # music_text_case: upper    # split/banner artist/title: upper (all
+    # music_text_case: upper    # split/banner/slides/info names: upper (all
     #   capitals) | written (as the names are written: "Here Comes the Sun")
     # music_text_font: clock    # split layout's artist/title: clock (the word
     #   clock's letters; the Pixoo's own text only to scroll long names) |

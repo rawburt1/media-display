@@ -191,9 +191,19 @@ class PixooConfig(_PixooSharedConfig):
     # artist (5-pixel grey capitals) and title (7-pixel white capitals)
     # underneath; names too wide for the screen scroll. "slides" = the album
     # art full screen for 12 s, then artist and title full screen for 4 s in
-    # colors from the album art (long names wrap). Pixoo64 only.
+    # colors from the album art (long names wrap). "info" = like "slides",
+    # but artist, title and album on a line each; long names scroll with
+    # server_host set, else wrap. Pixoo64 only.
     music_layout: str = "full"
-    # How the split layout writes artist and title: "upper" (default, all
+    # How movies and TV series are shown: "full" (default) = the picture
+    # fills the screen; "info" = the picture for 12 s, then the details -
+    # the movie's title and year, or the series, episode title and season
+    # and episode (s01e01). Long names as in music_layout "info". Pixoo64
+    # only.
+    movie_layout: str = "full"
+    episode_layout: str = "full"
+    # How the split, banner, slides and info layouts (also of movies and
+    # series) write names: "upper" (default, all
     # capitals) or "written" (as the names are written, e.g. "Here Comes
     # the Sun", "ABBA").
     music_text_case: str = "upper"

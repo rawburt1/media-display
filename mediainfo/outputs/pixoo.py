@@ -16,6 +16,7 @@ import threading
 import math
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Hashable
@@ -77,8 +78,15 @@ _CHANNEL_SWITCH_SECONDS = 0.5
 # "caption" = a 48x48 album art centered on black, the artist (small grey
 # letters) and title (white) underneath, scrolling when too long;
 # "slides" = the album art full screen for 12 seconds, then the artist and
-# title full screen for 4, in colors taken from the album art, looping.
-MUSIC_LAYOUTS = ("full", "split", "banner", "caption", "slides")
+# title full screen for 4, in colors taken from the album art, looping;
+# "info" = like "slides", but artist, title and album on a line each, and
+# names too long for the screen scroll.
+MUSIC_LAYOUTS = ("full", "split", "banner", "caption", "slides", "info")
+
+# outputs.pixoo.{movie,episode}_layout: "full" = the picture fills the
+# screen; "info" = the picture, then the film's title and year, or the
+# series, episode title and s01e01.
+VIDEO_LAYOUTS = ("full", "info")
 
 # outputs.pixoo.music_text_case: artist and title in "upper" case, or as
 # "written" (the names' own capitals).
@@ -151,6 +159,17 @@ _SLIDES_MAX_GAP = 4
 # white and grey.
 _SLIDES_MIN_BRIGHTNESS = 200
 _SLIDES_FALLBACK = ((255, 255, 255), (150, 150, 150))
+# The "info" layouts: the third line (album, s01e01) is always light grey.
+# As a fetched GIF, long names stand still for _INFO_HOLD_SECONDS, go round
+# once at one pixel per frame, and stand still again. The text slide is at
+# most _INFO_MAX_SCROLL_FRAMES long; extreme names take bigger steps.
+_INFO_THIRD_COLOR = (170, 170, 170)
+_INFO_FRAME_MS = 50
+_INFO_HOLD_SECONDS = 1.5
+_INFO_MAX_SCROLL_FRAMES = 600
+_INFO_GAP = 7
+# The "S01E02 - Episode title" subtitle most sources give an episode.
+_EPISODE_SUBTITLE_RE = re.compile(r"^S(\d+)E(\d+)(?:\s*-\s*(.*))?$", re.IGNORECASE)
 # 1 = left, 2 = centered - tried on a Pixoo64: centered text that is too
 # long still scrolls.
 _SCROLL_ALIGN = 2
@@ -266,6 +285,11 @@ class PixooOutput(Output):
                 config.size,
             )
             self._music_layout = MUSIC_LAYOUTS[0]
+        self._layouts = {
+            "music": self._music_layout,
+            "movie": self._checked_video_layout("movie_layout"),
+            "episode": self._checked_video_layout("episode_layout"),
+        }
         self._clock_phrase = config.idle_clock_phrase
         if self._clock_phrase not in word_clock.PHRASES:
             logger.warning(
@@ -314,6 +338,27 @@ class PixooOutput(Output):
         # Whether scrolling text may be on screen, to be cleared before a
         # frame without it. True at start: a restart may have left some.
         self._texts_active = True
+
+    def _checked_video_layout(self, field: str) -> str:
+        layout = getattr(self.config, field)
+        if layout not in VIDEO_LAYOUTS:
+            logger.warning(
+                "outputs.pixoo.%s %r is not one of %s - using %r",
+                field,
+                layout,
+                ", ".join(VIDEO_LAYOUTS),
+                VIDEO_LAYOUTS[0],
+            )
+            return VIDEO_LAYOUTS[0]
+        if layout != "full" and self.config.size < 64:
+            logger.warning(
+                "outputs.pixoo %s %s needs a 64x64 Pixoo (size %d) - ignoring it",
+                field,
+                layout,
+                self.config.size,
+            )
+            return VIDEO_LAYOUTS[0]
+        return layout
 
     def _checked_case(self, field: str) -> str:
         case = getattr(self.config, field)
@@ -447,7 +492,8 @@ class PixooOutput(Output):
             None if now_playing.source == "idle" else ShownPicture(now_playing.identity, image_path)
         )
         mode = self._display_modes.get(now_playing.media_type, "artwork")
-        layout, clock_only = self._music_layout, self._clock_only
+        layout = self._layouts.get(now_playing.media_type, "full")
+        clock_only = self._clock_only
         if self.role == COVER:
             mode, layout, clock_only = "artwork", "full", False
         if now_playing.source != "idle" and mode == "clock" and not clock_only:
@@ -474,6 +520,12 @@ class PixooOutput(Output):
                 at = datetime.time(now.hour, now.minute)
                 image, texts = self._split_music_frame(now_playing, image_path, at)
                 return at, image, texts
+
+        elif layout == "info":
+            info = self._info_frames(now_playing, image_path)
+
+            def art() -> Frame:
+                return None, info, []
 
         elif layout == "slides" and now_playing.media_type == "music":
             slides = self._slides_music_frames(now_playing, image_path)
@@ -818,18 +870,65 @@ class PixooOutput(Output):
             word_clock.fit_text(title, _SLIDES_LINES - len(artist_lines), size, up) if title else []
         )
         lines = [(t, artist_color) for t in artist_lines] + [(t, title_color) for t in title_lines]
-        text = Image.new("RGB", (size, size))
-        glyph_height = 9  # the 5x7 font's rows, marks above the letter included
-        gap = 0
-        if len(lines) > 1:
-            gap = min(_SLIDES_MAX_GAP, (size - len(lines) * glyph_height) // (len(lines) - 1))
-        y = (size - len(lines) * glyph_height - max(0, len(lines) - 1) * gap) // 2
-        for line, color in lines:
-            word_clock.draw_text(text, line, (size - word_clock.text_width(line)) // 2, y, color)
-            y += glyph_height + gap
+        text = _text_slide(lines, size, _SLIDES_MAX_GAP)
         unit = math.gcd(_SLIDES_ART_SECONDS, _SLIDES_TEXT_SECONDS)
         frames = [cover] * (_SLIDES_ART_SECONDS // unit) + [text] * (_SLIDES_TEXT_SECONDS // unit)
         return frames, unit * 1000
+
+    def _info_frames(self, now_playing: NowPlaying, image_path: Path) -> Image.Image | Animation:
+        """The "info" layouts: the picture full screen, then its details
+        (see _info_texts) full screen on black, as one looping animation.
+        Names too wide for the screen scroll when the Pixoo fetches the
+        animation itself (server_host); pushed picture by picture there
+        can't be enough frames for that, so they wrap instead."""
+        size = self.config.size
+        cover = self._led_image(image_path, size)
+        first, second = _text_colors(cover)
+        up = self._music_text_case == "upper"
+        # The title - or the series' name - gets the most vivid color.
+        colors = [first, second, _INFO_THIRD_COLOR]
+        if now_playing.media_type == "music":
+            colors[:2] = second, first
+        lines = [
+            (text, color)
+            for raw, color in zip(_info_texts(now_playing), colors)
+            if (text := word_clock.font_text(raw, up))
+        ]
+        if not lines:
+            return cover
+        if not self.serves_http:
+            needed = [len(word_clock.fit_text(text, 99, size, up)) for text, _ in lines]
+            given = [1] * len(lines)
+            # Share out the screen's lines one at a time.
+            while sum(given) < _SLIDES_LINES and given != needed:
+                short = [i for i in range(len(lines)) if given[i] < needed[i]]
+                given[min(short, key=lambda i: given[i])] += 1
+            wrapped = [
+                (part, color)
+                for (text, color), count in zip(lines, given)
+                for part in word_clock.fit_text(text, count, size, up)
+            ]
+            unit = math.gcd(_SLIDES_ART_SECONDS, _SLIDES_TEXT_SECONDS)
+            return (
+                [cover] * (_SLIDES_ART_SECONDS // unit)
+                + [_text_slide(wrapped, size, _SLIDES_MAX_GAP)] * (_SLIDES_TEXT_SECONDS // unit)
+            ), unit * 1000
+        loops = [
+            width + _CAPTION_SCROLL_GAP
+            for text, _ in lines
+            if (width := word_clock.text_width(text)) > size
+        ]
+        still = _text_slide(lines, size, _INFO_GAP)
+        art = [cover] * (_SLIDES_ART_SECONDS * 1000 // _INFO_FRAME_MS)
+        if not loops:
+            return art + [still] * (_SLIDES_TEXT_SECONDS * 1000 // _INFO_FRAME_MS), _INFO_FRAME_MS
+        step = max(1.0, max(loops) / _INFO_MAX_SCROLL_FRAMES)
+        scroll = [
+            _text_slide(lines, size, _INFO_GAP, round(index * step))
+            for index in range(1, math.ceil(max(loops) / step))
+        ]
+        hold = [still] * round(_INFO_HOLD_SECONDS * 1000 / _INFO_FRAME_MS)
+        return art + hold + scroll + hold, _INFO_FRAME_MS
 
     def _fits_unscrolled(self, artist: str, title: str) -> bool:
         """Whether artist and title fit the top half's three lines of the
@@ -901,6 +1000,49 @@ class Pixoo16Output(PixooOutput):
     def __init__(self, config: Pixoo16Config, cache: ImageCache):
         settings = {f.name: getattr(config, f.name) for f in dataclasses.fields(config)}
         super().__init__(PixooConfig(size=16, **settings), cache)
+
+
+def _info_texts(now_playing: NowPlaying) -> list[str]:
+    """What the "info" layouts write, top to bottom ("" = unknown): artist,
+    title and album; a film's title and year; or a series' name, the
+    episode's title and s01e01."""
+    title = now_playing.title
+    if now_playing.media_type == "music":
+        return [now_playing.subtitle or now_playing.artist, title, now_playing.album]
+    if now_playing.media_type == "movie":
+        return [title, str(now_playing.year or "")]
+    subtitle = now_playing.subtitle.strip()
+    match = _EPISODE_SUBTITLE_RE.match(subtitle)
+    if not match:
+        # Some sources don't know the numbers, only the episode's title.
+        return [title, subtitle, ""]
+    season, episode, name = match.groups()
+    return [title, name or "", f"s{int(season):02d}e{int(episode):02d}"]
+
+
+def _text_slide(
+    lines: list[tuple[str, tuple[int, int, int]]], size: int, max_gap: int, scrolled: int = 0
+) -> Image.Image:
+    """Lines of (text, color) in the 5x7 font, centered on black. Lines too
+    wide for the screen start at its left edge and are moved `scrolled`
+    pixels to the left, going round at most once."""
+    img = Image.new("RGB", (size, size))
+    glyph_height = 9  # marks above the letter included
+    gap = 0
+    if len(lines) > 1:
+        gap = min(max_gap, (size - len(lines) * glyph_height) // (len(lines) - 1))
+    y = (size - len(lines) * glyph_height - (len(lines) - 1) * gap) // 2
+    for text, color in lines:
+        width = word_clock.text_width(text)
+        if width <= size:
+            word_clock.draw_text(img, text, (size - width) // 2, y, color)
+        else:
+            loop = width + _CAPTION_SCROLL_GAP
+            x = -min(scrolled, loop)
+            word_clock.draw_text(img, text, x, y, color)
+            word_clock.draw_text(img, text, x + loop, y, color)
+        y += glyph_height + gap
+    return img
 
 
 def _text_colors(cover: Image.Image) -> tuple[tuple[int, int, int], tuple[int, int, int]]:

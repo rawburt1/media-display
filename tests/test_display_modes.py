@@ -50,8 +50,10 @@ def pixoo(cls=Pixoo16Output, cache=None, **config):
             out.gate.wait(5)
         if out.fail:
             raise OSError("offline")
-        assert image.size == (out.config.size,) * 2
-        out.frames.append(image.tobytes())
+        # An animation is (frames, speed).
+        frames = image[0] if isinstance(image, tuple) else [image]
+        assert all(frame.size == (out.config.size,) * 2 for frame in frames)
+        out.frames.append(b"".join(frame.tobytes() for frame in frames))
 
     out._send_image = send
     return out
@@ -538,6 +540,7 @@ def test_cover_role_overrides_layout_and_clock_only(tmp_path):
     for config in (
         {"music_layout": "split"},
         {"music_layout": "banner"},
+        {"music_layout": "info"},
         {"clock_only": True},
         {"music_display": "clock"},
     ):

@@ -1210,6 +1210,127 @@ def test_unknown_music_layout_falls_back_to_full(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# music_layout / movie_layout / episode_layout: info
+# ---------------------------------------------------------------------------
+
+
+def _playing(media_type, title, subtitle="", **kwargs):
+    from mediainfo.models import NowPlaying
+
+    return NowPlaying(
+        source="kodi", media_type=media_type, title=title, subtitle=subtitle, **kwargs
+    )
+
+
+@pytest.mark.parametrize(
+    "item, texts",
+    [
+        (_playing("music", "Urgent", "Foreigner", album="4"), ["Foreigner", "Urgent", "4"]),
+        (_playing("music", "Urgent", artist="Foreigner"), ["Foreigner", "Urgent", ""]),
+        (_playing("movie", "Alien", "Some app", year=1979), ["Alien", "1979"]),
+        (_playing("movie", "Alien"), ["Alien", ""]),
+        (_playing("episode", "Lost", "S01E02 - Pilot - 2"), ["Lost", "Pilot - 2", "s01e02"]),
+        (_playing("episode", "Lost", "S01E02 - "), ["Lost", "", "s01e02"]),
+        (_playing("episode", "Lost", "S01E123"), ["Lost", "", "s01e123"]),
+        (_playing("episode", "Lost", "Pilot"), ["Lost", "Pilot", ""]),
+        (_playing("episode", "Lost"), ["Lost", "", ""]),
+    ],
+)
+def test_info_texts(item, texts):
+    from mediainfo.outputs.pixoo import _info_texts
+
+    assert _info_texts(item) == texts
+
+
+def _info_lines(output, item, img_path):
+    """The distinct lines the info layout draws, and its frames."""
+    from mediainfo.imaging import word_clock
+
+    with patch.object(word_clock, "draw_text", wraps=word_clock.draw_text) as draw:
+        image = output._info_frames(item, img_path)
+    return list(dict.fromkeys(c.args[1] for c in draw.call_args_list)), image
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        _playing("music", "Urgent", "Foreigner", album="4"),
+        _playing("movie", "Alien", year=1979),
+        _playing("episode", "Lost", "S01E02 - Pilot"),
+    ],
+)
+def test_info_layout_is_chosen_per_media_type(tmp_path, item):
+    img_path = _save_image(tmp_path / "art.jpg")
+    for media_type in ("music", "movie", "episode"):
+        output = PixooOutput(_config(**{f"{media_type}_layout": "info"}), _cache(tmp_path))
+        frames = _sent_frames(output, lambda: output.update(item, _artwork(), img_path))
+        cover = output._led_image(img_path, 64).tobytes()
+        if media_type == item.media_type:
+            assert frames[:3] == [cover] * 3 and len(frames) == 4 and frames[3] != cover
+        else:
+            assert frames == [cover]
+
+
+def test_info_layout_scrolls_long_names_once_round_in_the_gif(tmp_path):
+    from mediainfo.imaging import word_clock
+
+    output, _ = _gif_output(tmp_path, episode_layout="info")
+    img_path = _save_image(tmp_path / "art.jpg")
+    name = "The Long and Winding Episode"
+    lines, (frames, speed) = _info_lines(
+        output, _playing("episode", "Lost", f"S01E02 - {name}"), img_path
+    )
+    assert lines == ["LOST", name.upper(), "S01E02"]
+    loop = word_clock.text_width(name) + 16
+    # 12 s of art, 1.5 s still, one pixel per frame all the way round, 1.5 s still.
+    assert speed == 50 and len(frames) == 240 + 30 + (loop - 1) + 30
+    text = [f.tobytes() for f in frames[240:]]
+    assert text[0] == text[29] == text[-1] and text[30] != text[0]
+
+
+def test_info_layout_stands_still_when_names_fit(tmp_path):
+    output, _ = _gif_output(tmp_path, movie_layout="info")
+    img_path = _save_image(tmp_path / "art.jpg")
+    _, (frames, speed) = _info_lines(output, _playing("movie", "Alien", year=1979), img_path)
+    assert speed == 50 and len(frames) == 240 + 80
+    assert len({f.tobytes() for f in frames[240:]}) == 1
+
+
+def test_info_layout_limits_the_length_of_extreme_names(tmp_path):
+    output, _ = _gif_output(tmp_path, movie_layout="info")
+    img_path = _save_image(tmp_path / "art.jpg")
+    frames, _ = output._info_frames(_playing("movie", "Long " * 60), img_path)
+    assert len(frames) <= 240 + 600 + 60
+
+
+def test_info_layout_wraps_long_names_without_server_host(tmp_path):
+    output = PixooOutput(_config(music_layout="info"), _cache(tmp_path))
+    img_path = _save_image(tmp_path / "art.jpg")
+    song = _playing("music", "Go Your Own Way", "Fleetwood Mac", album="Rumours")
+    lines, (frames, _) = _info_lines(output, song, img_path)
+    assert lines == ["FLEETWOOD", "MAC", "GO YOUR", "OWN WAY", "RUMOURS"]
+    assert len(frames) == 4
+    song = _playing("music", "One Two Three Four Five Six " * 3, "Fleetwood Mac", album="Rumours")
+    lines, _ = _info_lines(output, song, img_path)
+    assert lines[:2] == ["FLEETWOOD", "MAC"] and lines[-1] == "RUMOURS" and len(lines) <= 6
+
+
+def test_info_layout_shows_only_the_picture_without_drawable_text(tmp_path):
+    output = PixooOutput(_config(movie_layout="info"), _cache(tmp_path))
+    img_path = _save_image(tmp_path / "art.jpg")
+    assert isinstance(output._info_frames(_playing("movie", "千と千尋"), img_path), Image.Image)
+
+
+@pytest.mark.parametrize("settings", [{"size": 16}, {}])
+def test_unusable_video_layouts_fall_back_to_full(tmp_path, settings):
+    layout = "info" if settings else "x"
+    output = PixooOutput(
+        _config(movie_layout=layout, episode_layout=layout, **settings), _cache(tmp_path)
+    )
+    assert output._layouts["movie"] == output._layouts["episode"] == "full"
+
+
+# ---------------------------------------------------------------------------
 # No flash between frames: channel and PicID handling
 # ---------------------------------------------------------------------------
 
