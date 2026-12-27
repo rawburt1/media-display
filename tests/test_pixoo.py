@@ -1164,12 +1164,13 @@ def test_animations_are_fetched_by_the_pixoo_as_a_gif_with_server_host(tmp_path)
     response = client.get(play["FileName"][len("http://192.168.1.40:8090") :])
     assert response.status_code == 200 and response.mimetype == "image/gif"
     gif = Image.open(io.BytesIO(response.data))
-    # Identical art frames merge into one: 12 s of art, then 4 s of text.
+    # 12 s of art, then 4 s of text, in frames of a second: the Pixoo cuts
+    # longer ones short.
     durations = []
     for index in range(gif.n_frames):
         gif.seek(index)
         durations.append(gif.info["duration"])
-    assert durations == [12000, 4000]
+    assert durations == [1000] * 16
     gif.seek(0)
     assert gif.convert("RGB").tobytes() == output._led_image(img_path, 64).tobytes()
     assert client.get("/pixoo/gif/unknown.gif").status_code == 404
@@ -1292,8 +1293,28 @@ def test_info_layout_stands_still_when_names_fit(tmp_path):
     output, _ = _gif_output(tmp_path, movie_layout="info")
     img_path = _save_image(tmp_path / "art.jpg")
     _, (frames, speed) = _info_lines(output, _playing("movie", "Alien", year=1979), img_path)
-    assert speed == 50 and len(frames) == 240 + 80
-    assert len({f.tobytes() for f in frames[240:]}) == 1
+    assert speed == 1000 and len(frames) == 12 + 4
+    assert len({f.tobytes() for f in frames[12:]}) == 1
+
+
+def test_gif_keeps_every_frame_equally_long_and_looking_the_same(tmp_path):
+    from mediainfo.outputs.pixoo import _encode_gif
+
+    output, _ = _gif_output(tmp_path, movie_layout="info")
+    img_path = _save_image(tmp_path / "art.jpg")
+    for title in ("Alien", "The Long and Winding Movie"):
+        frames, speed = output._info_frames(_playing("movie", title, year=1979), img_path)
+        gif = Image.open(io.BytesIO(_encode_gif(frames, speed)))
+        assert gif.n_frames == len(frames)
+        for index, frame in enumerate(frames):
+            gif.seek(index)
+            assert gif.info["duration"] == speed
+            # Only the corner pixel may differ, by one step of blue.
+            shown = gif.convert("RGB")
+            corner, wanted = shown.getpixel((0, 0)), frame.getpixel((0, 0))
+            assert corner[:2] == wanted[:2] and abs(corner[2] - wanted[2]) <= 1
+            shown.putpixel((0, 0), wanted)
+            assert shown.tobytes() == frame.tobytes()
 
 
 def test_info_layout_limits_the_length_of_extreme_names(tmp_path):

@@ -168,6 +168,10 @@ _INFO_FRAME_MS = 50
 _INFO_HOLD_SECONDS = 1.5
 _INFO_MAX_SCROLL_FRAMES = 600
 _INFO_GAP = 7
+# Longest frame in a fetched GIF, and palette entries kept free for telling
+# repeated frames apart - see _encode_gif.
+_GIF_MAX_FRAME_MS = 1000
+_GIF_SPARE_COLORS = 8
 # The "S01E02 - Episode title" subtitle most sources give an episode.
 _EPISODE_SUBTITLE_RE = re.compile(r"^S(\d+)E(\d+)(?:\s*-\s*(.*))?$", re.IGNORECASE)
 # 1 = left, 2 = centered - tried on a Pixoo64: centered text that is too
@@ -919,9 +923,9 @@ class PixooOutput(Output):
             if (width := word_clock.text_width(text)) > size
         ]
         still = _text_slide(lines, size, _INFO_GAP)
-        art = [cover] * (_SLIDES_ART_SECONDS * 1000 // _INFO_FRAME_MS)
         if not loops:
-            return art + [still] * (_SLIDES_TEXT_SECONDS * 1000 // _INFO_FRAME_MS), _INFO_FRAME_MS
+            return [cover] * _SLIDES_ART_SECONDS + [still] * _SLIDES_TEXT_SECONDS, 1000
+        art = [cover] * (_SLIDES_ART_SECONDS * 1000 // _INFO_FRAME_MS)
         step = max(1.0, max(loops) / _INFO_MAX_SCROLL_FRAMES)
         scroll = [
             _text_slide(lines, size, _INFO_GAP, round(index * step))
@@ -1083,20 +1087,47 @@ def _text_colors(cover: Image.Image) -> tuple[tuple[int, int, int], tuple[int, i
 
 def _encode_gif(frames: list[Image.Image], speed: int) -> bytes:
     """frames as a looping GIF, speed milliseconds each, with one palette
-    for all of them (LED frames have few colors, so it's exact)."""
+    for all of them (LED frames have few colors, so it's exact).
+
+    A Pixoo64 showed frames of 12 s and 4 s for only about 3 s each, so all
+    frames in the file are equally long and at most _GIF_MAX_FRAME_MS.
+    Pillow would merge repeated frames into one long one; to stop that, the
+    top left pixel of every other repeat is one step off in blue."""
+    repeats = math.ceil(speed / _GIF_MAX_FRAME_MS)
     width, height = frames[0].size
     strip = Image.new("RGB", (width, height * len(frames)))
     for index, frame in enumerate(frames):
         strip.paste(frame, (0, index * height))
-    palette = strip.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    indexed = [palette.crop((0, i * height, width, (i + 1) * height)) for i in range(len(frames))]
+    palette = strip.quantize(
+        colors=256 - _GIF_SPARE_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
+    )
+    # Only the colors in use: Pillow writes the whole list again for each frame.
+    colors = (palette.getpalette() or [])[: 3 * (256 - _GIF_SPARE_COLORS)]
+    spare: dict[int, int] = {}  # palette index -> index of the color one step off
+    indexed: list[Image.Image] = []
+    for i in range(len(frames)):
+        image = palette.crop((0, i * height, width, (i + 1) * height))
+        corner = image.getpixel((0, 0))
+        assert isinstance(corner, int)
+        if corner not in spare and len(spare) < _GIF_SPARE_COLORS:
+            spare[corner] = len(colors) // 3
+            red, green, blue = colors[3 * corner : 3 * corner + 3]
+            colors += [red, green, blue ^ 1]
+        for _ in range(repeats):
+            shown = image
+            if indexed and indexed[-1].tobytes() == image.tobytes() and corner in spare:
+                shown = image.copy()
+                shown.putpixel((0, 0), spare[corner])
+            indexed.append(shown)
+    for image in indexed:
+        image.putpalette(colors)
     out = io.BytesIO()
     indexed[0].save(
         out,
         format="GIF",
         save_all=True,
         append_images=indexed[1:],
-        duration=speed,
+        duration=round(speed / repeats),
         loop=0,
         optimize=False,
         disposal=1,
